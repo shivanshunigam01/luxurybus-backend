@@ -1,3 +1,4 @@
+import { escapeRegex } from '../utils/escapeRegex.js';
 import { VehicleType } from '../models/VehicleType.js';
 import { ServicePage } from '../models/ServicePage.js';
 import { BlogPost } from '../models/BlogPost.js';
@@ -7,6 +8,7 @@ import { SiteFaq } from '../models/SiteFaq.js';
 import { Review } from '../models/Review.js';
 import { Bus } from '../models/Bus.js';
 import { ApiError } from '../utils/ApiError.js';
+import { cacheDelPrefix } from '../utils/cache.js';
 import { slugify, estimateReadTime } from '../utils/slugify.js';
 import { uploadBufferToCloudinary, destroyFromCloudinary } from '../integrations/cloudinary.js';
 import { VEHICLE_TYPE_SEED, VEHICLE_CATEGORIES } from '../constants/vehicleTypes.js';
@@ -68,19 +70,8 @@ export const listVehicleTypesAdmin = async () =>
   VehicleType.find().sort({ sortOrder: 1, name: 1 });
 
 export const listVehicleTypesPublic = async (query = {}) => {
-  const slugs = new Set(await VehicleType.distinct('slug'));
-  const missing = VEHICLE_TYPE_SEED.filter((v) => !slugs.has(v.slug));
-  if (missing.length) {
-    await VehicleType.bulkWrite(
-      missing.map((v) => ({
-        updateOne: {
-          filter: { slug: v.slug },
-          update: { $setOnInsert: { ...v, status: 'active' } },
-          upsert: true,
-        },
-      })),
-    );
-  }
+  const { ensureCatalogSeeded } = await import('./catalog.service.js');
+  await ensureCatalogSeeded();
   const filter = { status: 'active' };
   if (query.category) filter.category = query.category;
   if (query.featured === 'true' || query.featured === true) filter.featured = true;
@@ -95,7 +86,9 @@ export const createVehicleType = async (payload, file) => {
     data.imagePublicId = up.public_id;
     data.imageUrl = up.secure_url;
   }
-  return VehicleType.create(data);
+  const created = await VehicleType.create(data);
+  cacheDelPrefix('catalog:');
+  return created;
 };
 
 export const updateVehicleType = async (id, payload, file) => {
@@ -113,6 +106,7 @@ export const updateVehicleType = async (id, payload, file) => {
     row.imageUrl = up.secure_url;
   }
   await row.save();
+  cacheDelPrefix('catalog:');
   return row;
 };
 
@@ -121,6 +115,7 @@ export const deleteVehicleType = async (id) => {
   if (!row) throw new ApiError(404, 'Vehicle type not found');
   if (row.imagePublicId) await destroyFromCloudinary(row.imagePublicId).catch(() => null);
   await row.deleteOne();
+  cacheDelPrefix('catalog:');
   return { ok: true };
 };
 
@@ -228,6 +223,7 @@ export const getServicePageBySlug = async (slug, { publicOnly = true } = {}) => 
 };
 
 export const createServicePage = async (payload, file) => {
+  cacheDelPrefix('catalog:');
   const data = applyPublishState(parseServiceBody(payload));
   data.slug = await ensureUniqueSlug(ServicePage, data.slug || data.title);
   if (!data.canonicalPath) data.canonicalPath = categoryPath(data.category, data.slug);
@@ -239,6 +235,7 @@ export const createServicePage = async (payload, file) => {
 };
 
 export const updateServicePage = async (id, payload, file) => {
+  cacheDelPrefix('catalog:');
   const row = await ServicePage.findById(id);
   if (!row) throw new ApiError(404, 'Service page not found');
   const data = applyPublishState(parseServiceBody(payload));
@@ -261,6 +258,7 @@ export const updateServicePage = async (id, payload, file) => {
 };
 
 export const deleteServicePage = async (id) => {
+  cacheDelPrefix('catalog:');
   const row = await ServicePage.findById(id);
   if (!row) throw new ApiError(404, 'Service page not found');
   if (row.banner?.publicId) await destroyFromCloudinary(row.banner.publicId).catch(() => null);
@@ -520,7 +518,7 @@ export const getSitemapUrls = async () => {
 export const listPublicFleet = async (query = {}) => {
   const filter = { availability: { $ne: 'unavailable' } };
   if (query.vehicleType) filter.vehicleTypeSlug = query.vehicleType;
-  if (query.busType) filter.busType = new RegExp(query.busType, 'i');
+  if (query.busType) filter.busType = new RegExp(escapeRegex(query.busType), 'i');
   return Bus.find(filter)
     .select('busType vehicleTypeSlug seats ac pricingPerDay pricingPerKm imageUrl availability vendorId')
     .sort({ createdAt: -1 })

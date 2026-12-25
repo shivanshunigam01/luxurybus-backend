@@ -3,11 +3,27 @@ import * as ContentController from '../controllers/content.controller.js';
 import * as OfferController from '../controllers/offer.controller.js';
 import * as Ent from '../controllers/enterprise.controller.js';
 import * as SeoController from '../controllers/seo.controller.js';
+import * as Catalog from '../controllers/catalog.controller.js';
+import { optionalAuth } from '../middleware/auth.js';
+import { bookingLimiter, paymentLimiter } from '../middleware/rateLimit.js';
+import { instantBookSchema, instantQuoteSchema, payTokenSchema, payVerifySchema } from '../validators/catalog.validators.js';
 import { validate } from '../middleware/validate.js';
 import { couponValidateSchema } from '../validators/b2b.validators.js';
 import { z } from 'zod';
 
 const router = Router();
+
+router.get('/catalog', Catalog.catalog);
+router.get('/catalog/cities', Catalog.cities);
+router.get('/catalog/page', Catalog.page);
+router.get('/catalog/prerender-paths', Catalog.prerenderPaths);
+router.get('/places', Catalog.places);
+router.get('/sitemap.xml', Catalog.sitemapIndex);
+router.get('/sitemaps/:name', Catalog.sitemapFile);
+router.post('/instant/quote', validate(instantQuoteSchema), Catalog.instantQuote);
+router.post('/instant/book', bookingLimiter, optionalAuth, validate(instantBookSchema), Catalog.instantBook);
+router.post('/instant/order', paymentLimiter, validate(payTokenSchema), Catalog.instantOrder);
+router.post('/instant/verify', paymentLimiter, validate(payVerifySchema), Catalog.instantVerify);
 
 router.get('/seo/site', SeoController.publicSite);
 router.get('/seo/resolve', SeoController.publicResolve);

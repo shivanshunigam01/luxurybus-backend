@@ -5,6 +5,9 @@ import { linkGuestLeadsToUser } from './leadLink.service.js';
 import { NotificationLog } from '../models/NotificationLog.js';
 import { sendEmail } from '../integrations/mailer.js';
 import { env } from '../config/env.js';
+import { completeAddress } from './geo.service.js';
+import { notifyAdmins, notifyVendors } from './notify.service.js';
+import { vendorCityTokens } from './vendor.service.js';
 
 const summarizeLead = (lead, payload) =>
   [
@@ -61,8 +64,13 @@ const logEmail = (recipientType, recipientId, subject, body, status) =>
     message: subject,
   });
 
-export const createLead = async (payload, authUser = null) => {
-  let customerId = authUser?.sub || null;
+export const createLead = async (body, authUser = null) => {
+  const [pickupAddress, dropAddress] = await Promise.all([completeAddress(body.pickup), completeAddress(body.drop)]);
+  const payload = { ...body, pickup: pickupAddress, drop: dropAddress };
+  // Only buyers own a trip request. Staff and vendors may submit one on behalf of a guest.
+  const isBuyer = ['customer', 'b2b'].includes(authUser?.role);
+  const companyId = authUser?.role === 'b2b' ? authUser.companyId : null;
+  let customerId = isBuyer ? authUser.sub : null;
   if (!customerId && payload.guestEmail) {
     const existing = await User.findOne({
       email: String(payload.guestEmail).toLowerCase().trim(),
@@ -70,17 +78,20 @@ export const createLead = async (payload, authUser = null) => {
     }).select('_id');
     if (existing) customerId = existing._id;
   }
-  const lead = await Lead.create({ customerId, ...payload });
-  if (customerId && !authUser?.sub) {
+  const lead = await Lead.create({ ...payload, guestEmail: String(payload.guestEmail || '').toLowerCase().trim(), customerId, companyId });
+  if (customerId && !isBuyer) {
     await linkGuestLeadsToUser(customerId, {
       email: payload.guestEmail,
       phone: payload.guestPhone,
     });
   }
-  const vendors = await Vendor.find({
-    status: 'active',
-    $or: [{ city: new RegExp(payload.pickup, 'i') }, { operatingCities: new RegExp(payload.pickup, 'i') }],
-  }).select('_id companyName city');
+  const pickup = String(payload.pickup).toLowerCase();
+  const vendors = (await Vendor.find({ status: 'active' }).select('_id city operatingCities').lean()).filter((vendor) => {
+    const cities = vendorCityTokens(vendor);
+    return !cities.length || cities.some((city) => pickup.includes(city.toLowerCase()));
+  });
+  const notice = { title: 'New trip request', body: `${payload.pickup} → ${payload.drop}, ${payload.journeyDate}, ${payload.passengers} passengers`, type: 'lead' };
+  await Promise.all([notifyVendors(vendors.map((v) => v._id), { ...notice, href: '/vendor/leads' }), notifyAdmins({ ...notice, href: '/admin/leads' })]).catch(() => {});
 
   const alertEmail = env.BOOKING_ALERT_EMAIL || 'kartartravelsltd@gmail.com';
   const vendorRecipients = [{ _id: null, email: alertEmail }];

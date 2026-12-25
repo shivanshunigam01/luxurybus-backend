@@ -1,3 +1,5 @@
+import { randomBytes } from 'crypto';
+import { escapeRegex } from '../utils/escapeRegex.js';
 import { B2BCompany } from '../models/B2BCompany.js';
 import { B2BContract } from '../models/B2BContract.js';
 import { B2BEmployee } from '../models/B2BEmployee.js';
@@ -12,8 +14,14 @@ import { Payment } from '../models/Payment.js';
 import { ApiError } from '../utils/ApiError.js';
 import { hashPassword } from '../utils/password.js';
 import { signAccessToken } from '../utils/jwt.js';
-import { toPublicUser, formatInr, displayStatusFromRaw } from '../utils/formatters.js';
-import { appendBookingEvent, rebuildBookingSearchText } from './bookingLifecycle.service.js';
+import { toPublicUser, formatInr, displayStatusFromRaw, paymentLabelFromBooking } from '../utils/formatters.js';
+import {
+  appendBookingEvent,
+  claimLeadForQuote,
+  rebuildBookingSearchText,
+  settleQuotes,
+} from './bookingLifecycle.service.js';
+import { sendEmail } from '../integrations/mailer.js';
 
 const ADVANCE_FRAC = 0.3;
 
@@ -27,6 +35,9 @@ const gstBreakdown = (subtotal, settings) => {
 const companyOfUser = async (userId) => {
   const user = await User.findById(userId);
   if (!user || user.role !== 'b2b' || !user.companyId) throw new ApiError(403, 'B2B access required');
+  if (await B2BEmployee.exists({ companyId: user.companyId, userId, status: 'inactive' })) {
+    throw new ApiError(403, 'Your access to this company account was turned off');
+  }
   const company = await B2BCompany.findById(user.companyId);
   if (!company) throw new ApiError(404, 'Company not found');
   return { user, company };
@@ -174,8 +185,11 @@ export const inviteEmployee = async (userId, body) => {
   }
   let user = await User.findOne({ email });
   if (user && user.role !== 'b2b') throw new ApiError(409, 'Email already used by another role');
+  if (user?.companyId && String(user.companyId) !== String(company._id)) {
+    throw new ApiError(409, 'This email already belongs to another company');
+  }
   if (!user) {
-    const tempPass = body.password || `B2B${Math.random().toString(36).slice(2, 10)}!`;
+    const tempPass = body.password || randomBytes(24).toString('hex');
     user = await User.create({
       email,
       passwordHash: await hashPassword(tempPass),
@@ -198,6 +212,11 @@ export const inviteEmployee = async (userId, body) => {
     department: body.department || '',
     status: 'active',
   });
+  await sendEmail({
+    to: email,
+    subject: `You were added to ${company.companyName} on Luxury Bus Rental`,
+    text: `Hi ${body.name}, ${company.companyName} added you to its corporate travel account. Open the login page, choose "Forgot password?" and enter this email to set your password.`,
+  });
   return { ok: true, employeeId: String(emp._id), userId: String(user._id) };
 };
 
@@ -219,6 +238,8 @@ export const listBookings = async (userId, query = {}) => {
   if (query.status) filter.rawStatus = query.status;
   if (query.trips === '1') filter.rawStatus = { $in: ['on_trip', 'completed'] };
   const rows = await Booking.find(filter).sort({ createdAt: -1 }).populate('leadId').populate('vendorId', 'companyName').lean();
+  const invoices = await Invoice.find({ bookingId: { $in: rows.map((b) => b._id) } }).select('bookingId').lean();
+  const invoiceByBooking = new Map(invoices.map((inv) => [String(inv.bookingId), String(inv._id)]));
   return {
     bookings: rows.map((b) => {
       const lead = b.leadId || {};
@@ -229,10 +250,80 @@ export const listBookings = async (userId, query = {}) => {
         amount: formatInr(b.totalWithGst),
         status: b.displayStatus || displayStatusFromRaw(b.rawStatus),
         rawStatus: b.rawStatus,
+        paymentType: b.paymentType,
+        paymentStatus: paymentLabelFromBooking(b),
+        balanceDue: formatInr(Math.max(0, Number(b.totalWithGst) - Number(b.amountPaid || 0))),
+        invoiceId: invoiceByBooking.get(String(b._id)) || null,
         date: b.createdAt ? new Date(b.createdAt).toLocaleDateString('en-IN') : '—',
       };
     }),
   };
+};
+
+const assertCompanyLead = (lead, company, userId) => {
+  const owned = lead.companyId
+    ? String(lead.companyId) === String(company._id)
+    : String(lead.customerId || '') === String(userId);
+  if (!owned) throw new ApiError(403, 'Access denied for this quote');
+};
+
+/** One place for the corporate price, so the quote shown is the price charged. */
+const companyPrice = (quoteAmount, company, settings) => {
+  const discountPercent = company.defaultDiscountPercent || settings?.b2bDefaultDiscountPercent || 0;
+  const discountAmount = Math.round((Number(quoteAmount) * discountPercent) / 100);
+  return { discountAmount, ...gstBreakdown(Math.max(0, Number(quoteAmount) - discountAmount), settings) };
+};
+
+export const listQuotes = async (userId) => {
+  const { company } = await companyOfUser(userId);
+  const [settings, leads] = await Promise.all([
+    Setting.findOne().sort({ createdAt: -1 }).lean(),
+    Lead.find({ acceptedQuoteId: null, directBookingId: null, $or: [{ companyId: company._id }, { companyId: null, customerId: userId }] })
+      .sort({ createdAt: -1 })
+      .lean(),
+  ]);
+  const quotes = await Quote.find({ leadId: { $in: leads.map((l) => l._id) }, status: 'pending' })
+    .populate('vendorId', 'companyName rating')
+    .sort({ createdAt: -1 })
+    .lean();
+  const leadById = new Map(leads.map((l) => [String(l._id), l]));
+  const quotedLeads = new Set(quotes.map((q) => String(q.leadId)));
+  const trip = (l) => ({
+    route: `${l.pickup} → ${l.drop}`,
+    date: l.journeyDate,
+    bus: l.busType || '—',
+    passengers: l.passengers,
+  });
+  return {
+    quotes: quotes.map((q) => {
+      const price = companyPrice(q.amount, company, settings);
+      return {
+        id: String(q._id),
+        ...trip(leadById.get(String(q.leadId))),
+        vendor: q.vendorId?.companyName || 'Vendor',
+        rating: q.vendorId?.rating || 0,
+        inclusions: q.inclusions || '',
+        terms: q.terms || '',
+        quoted: formatInr(q.amount),
+        discount: formatInr(price.discountAmount),
+        gst: formatInr(price.gstAmount),
+        total: formatInr(price.totalWithGst),
+      };
+    }),
+    waiting: leads.filter((l) => !quotedLeads.has(String(l._id))).map((l) => ({ id: String(l._id), ...trip(l) })),
+  };
+};
+
+export const declineQuote = async (userId, quoteId) => {
+  const { company } = await companyOfUser(userId);
+  const quote = await Quote.findById(quoteId);
+  const lead = quote ? await Lead.findById(quote.leadId) : null;
+  if (!lead) throw new ApiError(404, 'Quote not found');
+  assertCompanyLead(lead, company, userId);
+  if (quote.status !== 'pending') throw new ApiError(409, 'This quote is no longer available');
+  quote.status = 'declined';
+  await quote.save();
+  return { ok: true };
 };
 
 export const acceptQuoteForCompany = async (userId, quoteId, body = {}) => {
@@ -244,31 +335,19 @@ export const acceptQuoteForCompany = async (userId, quoteId, body = {}) => {
   if (!quote) throw new ApiError(404, 'Quote not found');
   const lead = await Lead.findById(quote.leadId);
   if (!lead) throw new ApiError(404, 'Lead not found');
-  if (lead.customerId && String(lead.customerId) !== String(userId) && String(lead.companyId || '') !== String(company._id)) {
-    // allow if lead was created by same company user or marked company
-  }
+  assertCompanyLead(lead, company, userId);
   const settings = await Setting.findOne().sort({ createdAt: -1 }).lean();
-  let amount = quote.amount;
-  const discountPct = company.defaultDiscountPercent || settings?.b2bDefaultDiscountPercent || 0;
-  const discountAmount = Math.round((amount * discountPct) / 100);
-  amount = Math.max(0, amount - discountAmount);
-  const totals = gstBreakdown(amount, settings);
+  const { discountAmount, ...totals } = companyPrice(quote.amount, company, settings);
   const commissionRate = (settings?.vendorCommissionPercentage ?? 10) / 100;
   const commissionDeducted = totals.subtotal * commissionRate;
   const advanceRequired = paymentType === 'full' ? totals.totalWithGst : Math.round(totals.totalWithGst * ADVANCE_FRAC * 100) / 100;
-  lead.acceptedQuoteId = quote._id;
-  if (!lead.companyId) lead.companyId = company._id;
-  await lead.save();
-  await Quote.updateMany({ leadId: lead._id, _id: { $ne: quote._id } }, { status: 'declined' });
-  quote.status = 'accepted';
-  await quote.save();
+  const releaseLead = await claimLeadForQuote(lead, quote, { companyId: company._id });
   const booking = await Booking.create({
     leadId: lead._id,
     quoteId: quote._id,
     customerId: user._id,
     vendorId: quote.vendorId,
     companyId: company._id,
-    couponCode: body.couponCode || '',
     discountAmount,
     subtotal: totals.subtotal,
     gstAmount: totals.gstAmount,
@@ -280,7 +359,11 @@ export const acceptQuoteForCompany = async (userId, quoteId, body = {}) => {
     displayStatus: displayStatusFromRaw('pending_payment'),
     commissionDeducted,
     payoutAmount: totals.subtotal - commissionDeducted,
+  }).catch(async (err) => {
+    await releaseLead();
+    throw err;
   });
+  await settleQuotes(lead, quote);
   await appendBookingEvent({
     bookingId: booking._id,
     type: 'status',
@@ -400,10 +483,10 @@ export const adminListCompanies = async (query = {}) => {
   if (query.q) {
     const q = String(query.q).trim();
     filter.$or = [
-      { companyName: new RegExp(q, 'i') },
-      { email: new RegExp(q, 'i') },
-      { gstin: new RegExp(q, 'i') },
-      { phone: new RegExp(q, 'i') },
+      { companyName: new RegExp(escapeRegex(q), 'i') },
+      { email: new RegExp(escapeRegex(q), 'i') },
+      { gstin: new RegExp(escapeRegex(q), 'i') },
+      { phone: new RegExp(escapeRegex(q), 'i') },
     ];
   }
   const rows = await B2BCompany.find(filter).sort({ createdAt: -1 }).lean();

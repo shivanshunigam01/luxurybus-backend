@@ -8,6 +8,8 @@ const schema = new mongoose.Schema({
   vendorId: { type: mongoose.Schema.Types.ObjectId, ref: 'Vendor', default: null },
   companyId: { type: mongoose.Schema.Types.ObjectId, ref: 'B2BCompany', default: null },
   googleId: { type: String, sparse: true, index: true },
-  blocked: { type: Boolean, default: false }
+  blocked: { type: Boolean, default: false },
+  /** Tokens issued before this moment are rejected (set on password reset). */
+  sessionsValidFrom: { type: Date, default: null }
 }, { timestamps: true });
 export const User = mongoose.model('User', schema);

@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import { env } from '../config/env.js';
+import { logger } from '../utils/logger.js';
 
 let cachedTransporter = null;
 
@@ -23,12 +24,18 @@ const getTransporter = () => {
 export const sendEmail = async ({ to, subject, text, html }) => {
   const transporter = getTransporter();
   if (!transporter) return { sent: false, reason: 'smtp_not_configured' };
-  await transporter.sendMail({
-    from: env.SMTP_FROM,
-    to,
-    subject,
-    text,
-    html: html || `<pre>${text}</pre>`,
-  });
-  return { sent: true };
+  try {
+    await transporter.sendMail({
+      from: env.SMTP_FROM,
+      to,
+      subject,
+      text,
+      html: html || `<pre>${text}</pre>`,
+    });
+    return { sent: true };
+  } catch (error) {
+    // A mail outage must not fail the booking, quote or signup that triggered it.
+    logger.error('email_send_failed', { subject, message: error?.message || String(error) });
+    return { sent: false, reason: 'smtp_error' };
+  }
 };

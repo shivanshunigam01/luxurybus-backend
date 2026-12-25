@@ -230,7 +230,7 @@ const findEntityMeta = async (path) => {
 export const getCityPage = async (slug) => {
   const city = await SeoLocation.findOne({ slug, type: 'city', status: { $in: ['published', 'noindex'] } }).lean();
   if (!city) throw new ApiError(404, 'City not found');
-  const path = city.canonicalPath || `/${city.slug}-bus-rental`;
+  const path = `/${city.slug}`;
   const seo = await resolveSeoForPath(path);
   const internalLinks = await buildInternalLinks({
     pageType: 'city',
@@ -271,7 +271,7 @@ export const enrichCityDefaults = (city) => {
   if (!city.keywords?.length) {
     city.keywords = [`bus rental ${name}`, `${name} luxury bus`, `corporate bus ${name}`, `urbania rental ${name}`];
   }
-  if (!city.canonicalPath) city.canonicalPath = `/${city.slug}-bus-rental`;
+  if (!city.canonicalPath) city.canonicalPath = `/${city.slug}`;
   if (!city.description) {
     city.description = `${name} is a key mobility market in ${state}. Luxury Bus Rental India connects enterprises, event planners, and travellers with inspected coaches, Urbania vans, Tempo Travellers, and chauffeur-driven cabs for local and intercity travel. Whether you need employee transportation, airport transfers, wedding coaches, or VIP movement, our marketplace aggregates verified vendors with transparent quotes and trip support.`;
   }
@@ -402,7 +402,7 @@ export const expandSitemapUrls = async () => {
 
   const cities = await SeoLocation.find({ type: 'city', status: 'published' }).select('slug canonicalPath').lean();
   cities.forEach((c) => {
-    const path = c.canonicalPath || `/${c.slug}-bus-rental`;
+    const path = `/${c.slug}`;
     const m = metaMap.get(path);
     if (m?.indexStatus === 'blocked' || m?.indexStatus === 'noindex') return;
     push(path, m?.changefreq, m?.priority ?? 0.8);

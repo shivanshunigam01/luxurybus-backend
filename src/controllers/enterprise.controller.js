@@ -7,6 +7,10 @@ import * as Notify from '../services/notify.service.js';
 import * as Pdf from '../services/pdf.service.js';
 import * as Driver from '../services/driver.service.js';
 import * as Wishlist from '../services/wishlist.service.js';
+import { canViewInvoice, canViewVoucher } from '../services/access.service.js';
+import { ApiError } from '../utils/ApiError.js';
+import { Booking } from '../models/Booking.js';
+import { Invoice } from '../models/Invoice.js';
 import { BookingEvent } from '../models/BookingEvent.js';
 import { parsePagination, paginatedResult } from '../utils/pagination.js';
 
@@ -57,6 +61,8 @@ export const readAllNotifications = asyncHandler(async (req, res) =>
 );
 
 export const invoicePdf = asyncHandler(async (req, res) => {
+  const invoice = await Invoice.findById(req.params.id).lean();
+  if (!invoice || !(await canViewInvoice(req.user, invoice))) throw new ApiError(404, 'Invoice not found');
   const { buffer, filename } = await Pdf.buildGstInvoicePdf(req.params.id);
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
@@ -64,6 +70,8 @@ export const invoicePdf = asyncHandler(async (req, res) => {
 });
 
 export const tripVoucherPdf = asyncHandler(async (req, res) => {
+  const booking = await Booking.findById(req.params.id).lean();
+  if (!booking || !(await canViewVoucher(req.user, booking))) throw new ApiError(404, 'Booking not found');
   const { buffer, filename } = await Pdf.buildTripVoucherPdf(req.params.id);
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);

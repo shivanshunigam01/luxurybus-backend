@@ -11,6 +11,8 @@ export const updateEmployee = asyncHandler(async (req, res) =>
   res.json(await B2B.updateEmployee(req.user.sub, req.params.id, req.validated?.body || req.body)),
 );
 export const bookings = asyncHandler(async (req, res) => res.json(await B2B.listBookings(req.user.sub, req.query)));
+export const quotes = asyncHandler(async (req, res) => res.json(await B2B.listQuotes(req.user.sub)));
+export const declineQuote = asyncHandler(async (req, res) => res.json(await B2B.declineQuote(req.user.sub, req.params.id)));
 export const acceptQuote = asyncHandler(async (req, res) =>
   res.json(await B2B.acceptQuoteForCompany(req.user.sub, req.params.id, req.validated?.body || req.body)),
 );

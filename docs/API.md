@@ -56,3 +56,13 @@ Helmet, CORS (production origin allowlist), rate limits, Zod validation, body sa
 
 ## Env (see `.env.example`)
 SMTP (email OTP + notifications), OpenStreetMap Nominatim (geocode/distance), Razorpay, Cloudinary, fare rates.
+
+## Rules worth knowing
+
+- **Payments:** money is credited only by a verified Razorpay signature or the webhook (`POST /payments/razorpay/webhook`). `RAZORPAY_WEBHOOK_SECRET` must be at least 8 characters.
+- **Refunds:** `POST /admin/payments/:bookingId/refund` with an optional `{ "amount": 500 }` sends a real Razorpay refund. Without an amount, everything left is refunded.
+- **Payouts:** the server works out the amount from the vendor's completed, fully paid bookings.
+- **Password reset:** `POST /auth/password/forgot` `{ email }`, then `POST /auth/password/reset` `{ email, code, password }`. All existing sessions end.
+- **B2B quotes:** `GET /b2b/quotes`, `POST /b2b/quotes/:id/accept`, `POST /b2b/quotes/:id/decline`.
+- **Vendor documents:** stored only on Cloudinary as private files. Links expire after one hour. Uploads return 503 until Cloudinary is set up.
+- **PDFs:** invoices open for the buyer and admins; vouchers also open for the assigned vendor.

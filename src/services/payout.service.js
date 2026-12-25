@@ -26,29 +26,43 @@ const notifyVendorPayout = async (vendor, subject, body) => {
   });
 };
 
+const releaseBookings = (payoutId) => Booking.updateMany({ payoutId }, { $set: { payoutId: null } });
+
+const OPEN_PAYOUT_STATUSES = ['pending', 'approved', 'partial'];
+
+/** The amount always comes from the vendor's own finished bookings, never from the request. */
 export const vendorRequestPayout = async (vendorId, body = {}) => {
   const vendor = await Vendor.findById(vendorId);
   if (!vendor) throw new ApiError(404, 'Vendor not found');
-  let bookingIds = body.bookingIds || [];
-  let amountRequested = Number(body.amountRequested || 0);
-  if (!bookingIds.length) {
-    const ready = await Booking.find({ vendorId, payoutStatus: 'ready' }).lean();
-    bookingIds = ready.map((b) => b._id);
-    amountRequested = ready.reduce((s, b) => s + Number(b.payoutAmount || 0), 0);
+
+  const alreadyRequested = await VendorPayout.find({ vendorId, status: { $in: OPEN_PAYOUT_STATUSES } }).distinct('bookingIds');
+  const wanted = Array.isArray(body.bookingIds) ? body.bookingIds.map(String).filter((id) => /^[a-f0-9]{24}$/i.test(id)) : [];
+  const payout = new VendorPayout({ vendorId, amountRequested: 0, status: 'pending', bankSnapshot: bankFromVendor(vendor) });
+
+  // Reserving the bookings first means two requests at once cannot include the same trip.
+  await Booking.updateMany(
+    {
+      vendorId,
+      payoutStatus: 'ready',
+      payoutId: null,
+      _id: { $nin: alreadyRequested, ...(wanted.length ? { $in: wanted } : {}) },
+    },
+    { $set: { payoutId: payout._id } },
+  );
+  const bookings = await Booking.find({ payoutId: payout._id }).select('payoutAmount').lean();
+  payout.bookingIds = bookings.map((b) => b._id);
+  payout.amountRequested = Math.round(bookings.reduce((sum, b) => sum + Number(b.payoutAmount || 0), 0) * 100) / 100;
+  try {
+    if (payout.amountRequested <= 0) throw new ApiError(400, 'No completed and fully paid trips are ready for payout');
+    await payout.save();
+  } catch (err) {
+    await releaseBookings(payout._id);
+    throw err;
   }
-  if (!bookingIds.length || amountRequested <= 0) throw new ApiError(400, 'No ready payouts');
-  const payout = await VendorPayout.create({
-    vendorId,
-    bookingIds,
-    amountRequested,
-    amountApproved: 0,
-    status: 'pending',
-    bankSnapshot: bankFromVendor(vendor),
-  });
   await notifyVendorPayout(
     vendor,
     'Payout request submitted',
-    `Your payout request of ${formatInr(amountRequested)} was submitted and is pending admin review.`,
+    `Your payout request of ${formatInr(payout.amountRequested)} was submitted and is pending admin review.`,
   );
   return { ok: true, id: String(payout._id) };
 };
@@ -111,6 +125,16 @@ export const adminProcessPayout = async (id, body, adminUserId) => {
     throw new ApiError(400, 'Invalid action');
   }
 
+  if (['paid', 'rejected'].includes(payout.status)) {
+    throw new ApiError(409, `This payout is already ${payout.status}`);
+  }
+  if (body.amountApproved != null && action !== 'reject' && action !== 'rejected') {
+    const wantedAmount = Number(body.amountApproved);
+    if (!(wantedAmount > 0) || wantedAmount > payout.amountRequested) {
+      throw new ApiError(400, 'Approved amount must be between ₹1 and the requested amount');
+    }
+  }
+
   payout.remarks = body.remarks != null ? body.remarks : payout.remarks;
   if (body.transactionId) payout.transactionId = body.transactionId;
   if (!payout.bankSnapshot?.bankAccount) payout.bankSnapshot = bankFromVendor(vendor);
@@ -121,6 +145,7 @@ export const adminProcessPayout = async (id, body, adminUserId) => {
     payout.status = 'rejected';
     payout.amountApproved = 0;
     await payout.save();
+    await releaseBookings(payout._id);
     await notifyVendorPayout(vendor, 'Payout rejected', payout.remarks || 'Your payout request was rejected.');
     return { ok: true, status: payout.status };
   }
@@ -152,16 +177,25 @@ export const adminProcessPayout = async (id, body, adminUserId) => {
   }
 
   // mark paid — credit wallet + booking payoutStatus
-  const payAmount = Number(body.amountApproved ?? payout.amountApproved ?? payout.amountRequested);
+  const payAmount = Number(body.amountApproved || payout.amountApproved || payout.amountRequested);
   if (!(payAmount > 0)) throw new ApiError(400, 'Amount required to mark paid');
   if (!payout.transactionId && body.transactionId) payout.transactionId = body.transactionId;
   payout.amountApproved = payAmount;
-  payout.status = 'paid';
-  await payout.save();
 
-  const bal = Number(vendor.walletBalance || 0) + payAmount;
-  vendor.walletBalance = bal;
-  await vendor.save();
+  const blocked = await Booking.countDocuments({ _id: { $in: payout.bookingIds }, payoutStatus: { $ne: 'ready' } });
+  if (blocked) {
+    throw new ApiError(409, `${blocked} booking(s) in this payout are on hold, refunded or already paid. Reject it and ask the vendor to request again.`);
+  }
+  // Only one click can move the payout to "paid", so the wallet is credited once.
+  const { bankSnapshot, remarks, transactionId, processedBy, processedAt } = payout;
+  const settled = await VendorPayout.updateOne(
+    { _id: payout._id, status: { $in: OPEN_PAYOUT_STATUSES } },
+    { $set: { status: 'paid', amountApproved: payAmount, bankSnapshot, remarks, transactionId, processedBy, processedAt } },
+  );
+  if (!settled.modifiedCount) throw new ApiError(409, 'This payout was already processed');
+
+  const credited = await Vendor.findByIdAndUpdate(vendor._id, { $inc: { walletBalance: payAmount } }, { new: true });
+  const bal = credited.walletBalance;
   await VendorWalletTransaction.create({
     vendorId: vendor._id,
     type: 'payout',

@@ -32,17 +32,15 @@ const logQuoteEmail = (recipientId, subject, body, status) =>
     message: subject,
   });
 
+/** Cities a vendor serves. A vendor with no city sees every request. */
+export const vendorCityTokens = (vendor) =>
+  [vendor.city, ...String(vendor.operatingCities || '').split(/[,|/]/)].map((s) => String(s || '').trim()).filter(Boolean);
+
 /** Open leads for this vendor (city match + not rejected + no accepted quote yet). */
 export const getVendorLeads = async (vendorId) => {
   const vendor = await getVendorOrThrow(vendorId);
   const vid = new mongoose.Types.ObjectId(String(vendorId));
-  const cityTokens = [
-    vendor.city,
-    ...(String(vendor.operatingCities || '')
-      .split(/[,|/]/)
-      .map((s) => s.trim())
-      .filter(Boolean)),
-  ].filter(Boolean);
+  const cityTokens = vendorCityTokens(vendor);
 
   const pickupClauses =
     cityTokens.length > 0
@@ -53,6 +51,7 @@ export const getVendorLeads = async (vendorId) => {
 
   const leads = await Lead.find({
     acceptedQuoteId: null,
+    directBookingId: null,
     rejectedByVendorIds: { $nin: [vid] },
     $or: pickupClauses,
   })
@@ -79,6 +78,9 @@ export const getVendorLeads = async (vendorId) => {
         from: l.pickup,
         to: l.drop,
         date: new Date(l.journeyDate).toLocaleDateString('en-IN'),
+        time: l.journeyTime || '',
+        returnDate: l.returnDate ? new Date(l.returnDate).toLocaleDateString('en-IN') : '',
+        notes: l.notes || '',
         passengers: l.passengers,
         bus: l.busType,
         purpose: l.purpose || '—',
@@ -118,6 +120,7 @@ export const createQuote = async (payload, vendorId) => {
   }
   const lead = await Lead.findById(payload.leadId);
   if (!lead) throw new ApiError(404, 'Lead not found');
+  if (lead.acceptedQuoteId || lead.directBookingId) throw new ApiError(409, 'The customer has already accepted a quote for this trip');
   if (await Quote.findOne({ leadId: payload.leadId, vendorId })) throw new ApiError(409, 'Quote already submitted for this lead');
   const vendor = vendorRecord.toObject ? vendorRecord.toObject() : vendorRecord;
   const responseMinutes = Math.floor((Date.now() - new Date(lead.createdAt).getTime()) / 60000);
@@ -129,7 +132,17 @@ export const createQuote = async (payload, vendorId) => {
     terms: payload.terms || '',
     responseMinutes,
   });
-  const customerUser = lead.customerId ? await User.findById(lead.customerId).select('_id email').lean() : null;
+  const customerUser = lead.customerId ? await User.findById(lead.customerId).select('_id email role').lean() : null;
+  const { createInAppNotification, notifyAdmins } = await import('./notify.service.js');
+  const notice = {
+    title: `New quotation from ${vendor.companyName || 'a vendor'}`,
+    body: `${lead.pickup} → ${lead.drop}: ${formatInr(payload.amount)} before GST`,
+    type: 'quote',
+  };
+  await Promise.all([
+    customerUser && createInAppNotification({ ...notice, userId: customerUser._id, href: customerUser.role === 'b2b' ? '/b2b/quotes' : '/customer/quotes' }),
+    notifyAdmins({ ...notice, href: '/admin/leads' }),
+  ]).catch(() => {});
   const customerEmail = lead.guestEmail || customerUser?.email || '';
   if (customerEmail) {
     const subject = `New quotation from ${vendor?.companyName || 'a vendor'} for your booking request`;
@@ -207,7 +220,7 @@ export const getDashboardStats = async (vendorId) => {
     totalEarnings: formatInr(totalGross),
     netAfterCommission: formatInr(netAfter),
     commissionPercent: commissionPct,
-    payoutRule: 'Automatic payout after trip completion. Admin can hold or release payout.',
+    payoutRule: 'You can request a payout once the trip is completed and the customer has paid in full.',
     avgRating: vendor?.rating != null ? String(vendor.rating) : '—',
     thisMonth: formatInr(totalGross),
     recentLeads,
@@ -241,7 +254,6 @@ export const updateProfile = async (vendorId, payload, file) => {
 
   // Contact fields live on User — never allow status / wallet / documentsStatus from vendor body
   if (payload.name || payload.phone || payload.contactName) {
-    const User = (await import('../models/User.js')).default;
     const userPatch = {};
     if (payload.name || payload.contactName) userPatch.name = payload.name || payload.contactName;
     if (payload.phone) userPatch.phone = payload.phone;
@@ -335,14 +347,28 @@ export const getBookings = async (vendorId) => {
         payoutStatus: payoutStatusLabel(b.payoutStatus),
         commissionDeducted: formatInr(b.commissionDeducted || 0),
         netPayout: formatInr(b.payoutAmount || 0),
+        driver: b.driver?.name ? { name: b.driver.name, phone: b.driver.phone || '' } : null,
       };
     }),
   };
 };
 
+/** What a vendor may do from each status. Confirming happens only through payment. */
+const VENDOR_TRANSITIONS = {
+  pending_payment: ['cancelled'],
+  confirmed: ['on_trip', 'cancelled'],
+  on_trip: ['completed'],
+};
+
 export const updateBookingStatus = async (bookingId, vendorId, rawStatus, userId = null) => {
   const booking = await Booking.findOne({ _id: bookingId, vendorId });
   if (!booking) throw new ApiError(404, 'Booking not found');
+  if (!(VENDOR_TRANSITIONS[booking.rawStatus] || []).includes(rawStatus)) {
+    throw new ApiError(
+      400,
+      `A booking that is "${displayStatusFromRaw(booking.rawStatus)}" cannot be changed to "${displayStatusFromRaw(rawStatus)}"`,
+    );
+  }
   const { applyBookingStatusChange } = await import('./bookingLifecycle.service.js');
   await applyBookingStatusChange(booking, rawStatus, { userId });
   return { ok: true };
@@ -370,7 +396,7 @@ export const getEarnings = async (vendorId) => {
     pendingPayments: mine.filter((b) => b.payoutStatus !== 'paid').length,
     thisMonth: formatInr(total),
     commissionDisplay: `${commissionPct}%`,
-    payoutRule: 'Automatic payout after trip completion. Admin can hold or release payout.',
+    payoutRule: 'You can request a payout once the trip is completed and the customer has paid in full.',
     transactions: tx,
   };
 };

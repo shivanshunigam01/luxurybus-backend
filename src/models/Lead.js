@@ -17,6 +17,9 @@ const schema = new mongoose.Schema({
   purpose: { type: String, default: '' },
   notes: { type: String, default: '' },
   acceptedQuoteId: { type: mongoose.Schema.Types.ObjectId, ref: 'Quote', default: null },
+  /** Set when the trip was booked directly at an online fare, so operators are not asked to quote. */
+  directBookingId: { type: mongoose.Schema.Types.ObjectId, ref: 'Booking', default: null },
+  source: { type: String, enum: ['form', 'chatbot', 'instant'], default: 'form' },
   rejectedByVendorIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Vendor' }]
 }, { timestamps: true });
 export const Lead = mongoose.model('Lead', schema);

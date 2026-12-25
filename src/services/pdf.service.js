@@ -90,7 +90,7 @@ export const buildTripVoucherPdf = async (bookingId) => {
   if (!booking) throw new ApiError(404, 'Booking not found');
   const [lead, vendor, customer, settings] = await Promise.all([
     Lead.findById(booking.leadId).lean(),
-    Vendor.findById(booking.vendorId).lean(),
+    booking.vendorId ? Vendor.findById(booking.vendorId).lean() : null,
     User.findById(booking.customerId).lean(),
     companyHeader(),
   ]);

@@ -15,6 +15,10 @@ const schema = new mongoose.Schema(
     payoutMode: { type: String, enum: ['manual', 'automatic'], default: 'automatic' },
     payoutTrigger: { type: String, default: 'completion' },
     b2bDefaultDiscountPercent: { type: Number, default: 5 },
+    /** Customers can see a fare and pay online without waiting for operator quotes. */
+    instantBookingEnabled: { type: Boolean, default: true },
+    advancePercent: { type: Number, default: 30, min: 1, max: 100 },
+    catalogSeedVersion: { type: Number, default: 0 },
     invoicePrefix: { type: String, default: 'LBR-INV' },
     invoiceCounter: { type: Number, default: 0 },
   },

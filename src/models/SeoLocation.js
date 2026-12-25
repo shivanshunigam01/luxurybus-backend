@@ -9,7 +9,7 @@ const routeSchema = new mongoose.Schema(
   { _id: false },
 );
 const namedBlurbSchema = new mongoose.Schema(
-  { name: String, blurb: { type: String, default: '' }, href: { type: String, default: '' } },
+  { name: String, blurb: { type: String, default: '' }, href: { type: String, default: '' }, distanceKm: { type: Number, default: null } },
   { _id: false },
 );
 const testimonialSchema = new mongoose.Schema(
@@ -31,8 +31,30 @@ const schema = new mongoose.Schema(
     stateCode: { type: String, default: '' },
     country: { type: String, default: 'India' },
     tier: { type: Number, enum: [1, 2, 3], default: 2, index: true },
+    region: { type: String, default: '' },
+    featured: { type: Boolean, default: false, index: true },
     lat: { type: Number, default: null },
     lng: { type: Number, default: null },
+    airport: {
+      name: { type: String, default: '' },
+      code: { type: String, default: '' },
+      distanceKm: { type: Number, default: null },
+    },
+    railwayStation: {
+      name: { type: String, default: '' },
+      code: { type: String, default: '' },
+      distanceKm: { type: Number, default: null },
+    },
+    busStand: { type: String, default: '' },
+    bestTime: { type: String, default: '' },
+    localAreas: { type: [String], default: [] },
+    image: {
+      url: { type: String, default: '' },
+      publicId: { type: String, default: '' },
+      caption: { type: String, default: '' },
+      credit: { type: String, default: '' },
+      source: { type: String, default: '' },
+    },
     description: { type: String, default: '' },
     metaTitle: { type: String, default: '' },
     metaDescription: { type: String, default: '' },

@@ -21,7 +21,7 @@ export const sendOtp = async ({ channel, target, purpose = 'vendor_register' }) 
   const normalized = normalizeEmail(target);
   if (!normalized.includes('@')) throw new ApiError(400, 'Valid email required');
 
-  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const code = String(crypto.randomInt(100000, 1000000));
   await Otp.deleteMany({ target: normalized, purpose, verified: false });
   await Otp.create({
     channel: 'email',
@@ -43,11 +43,15 @@ export const sendOtp = async ({ channel, target, purpose = 'vendor_register' }) 
     recipientType: 'guest',
     channel: 'email',
     subject: 'OTP',
-    body: message,
+    body: 'Verification code sent (code hidden)',
     message: `OTP sent to ${normalized}`,
     audience: purpose,
     status: delivery.sent ? 'sent' : 'queued',
   });
+
+  if (env.NODE_ENV === 'production' && !delivery.sent) {
+    throw new ApiError(502, 'We could not send the verification email. Please try again shortly.');
+  }
 
   const payload = {
     ok: true,
@@ -94,4 +98,61 @@ export const assertOtpVerified = async ({ channel: _channel, target, purpose = '
   }).sort({ updatedAt: -1 });
   if (!recent) throw new ApiError(400, 'Please verify OTP via email before continuing');
   return true;
+};
+
+const RESET_PURPOSE = 'password_reset';
+const RESET_COOLDOWN_MS = 60 * 1000;
+const RESET_ERROR = 'Invalid or expired code. Request a new one.';
+
+export const sendPasswordResetOtp = async (email) => {
+  const target = normalizeEmail(email);
+  const recent = await Otp.findOne({
+    target,
+    purpose: RESET_PURPOSE,
+    createdAt: { $gte: new Date(Date.now() - RESET_COOLDOWN_MS) },
+  });
+  if (recent) return;
+
+  const code = String(crypto.randomInt(100000, 1000000));
+  await Otp.deleteMany({ target, purpose: RESET_PURPOSE });
+  await Otp.create({
+    channel: 'email',
+    target,
+    purpose: RESET_PURPOSE,
+    codeHash: hashCode(code),
+    expiresAt: new Date(Date.now() + OTP_TTL_MS),
+  });
+  const delivery = await sendEmail({
+    to: target,
+    subject: 'Reset your password — Luxury Bus Rental',
+    text: `Your password reset code is ${code}. It is valid for 10 minutes. If you did not ask for this, ignore this email.`,
+    html: `<p>Your password reset code is <strong>${code}</strong>.</p><p>It is valid for 10 minutes. If you did not ask for this, ignore this email.</p>`,
+  });
+  await NotificationLog.create({
+    recipientType: 'guest',
+    channel: 'email',
+    subject: 'Password reset',
+    body: 'Password reset code sent (code hidden)',
+    message: `Password reset code for ${target}`,
+    audience: RESET_PURPOSE,
+    status: delivery.sent ? 'sent' : 'failed',
+  });
+};
+
+/** Each guess is counted atomically, and a correct code works only once. */
+export const consumePasswordResetOtp = async (email, code) => {
+  const row = await Otp.findOneAndUpdate(
+    {
+      target: normalizeEmail(email),
+      purpose: RESET_PURPOSE,
+      verified: false,
+      expiresAt: { $gt: new Date() },
+      attempts: { $lt: MAX_ATTEMPTS },
+    },
+    { $inc: { attempts: 1 } },
+    { new: true },
+  );
+  if (!row || row.codeHash !== hashCode(code)) throw new ApiError(400, RESET_ERROR);
+  const used = await Otp.deleteOne({ _id: row._id });
+  if (!used.deletedCount) throw new ApiError(400, RESET_ERROR);
 };

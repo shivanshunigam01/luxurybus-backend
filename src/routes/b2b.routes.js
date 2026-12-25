@@ -18,6 +18,8 @@ router.get('/trips', (req, res, next) => {
   req.query.trips = '1';
   return B2BController.bookings(req, res, next);
 });
+router.get('/quotes', B2BController.quotes);
+router.post('/quotes/:id/decline', validate(idParamSchema), B2BController.declineQuote);
 router.post('/quotes/:id/accept', validate(acceptQuoteBodySchema), B2BController.acceptQuote);
 router.get('/favourites', B2BController.favourites);
 router.post('/favourites', validate(favouriteSchema), B2BController.addFavourite);

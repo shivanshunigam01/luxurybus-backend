@@ -5,9 +5,12 @@ import { Payment } from '../models/Payment.js';
 import { Cms } from '../models/Cms.js';
 import { Setting } from '../models/Setting.js';
 import { NotificationLog } from '../models/NotificationLog.js';
+import { Lead } from '../models/Lead.js';
 import { Quote } from '../models/Quote.js';
 import { Bus } from '../models/Bus.js';
+import { Invoice } from '../models/Invoice.js';
 import { ApiError } from '../utils/ApiError.js';
+import { escapeRegex } from '../utils/escapeRegex.js';
 import { formatInr, displayStatusFromRaw } from '../utils/formatters.js';
 
 const vendorCommissionAmount = (subtotal, pct) => (Number(subtotal) * Number(pct || 10)) / 100;
@@ -91,7 +94,8 @@ export const listBookings = async (query = {}) => {
       customer: (typeof customer === 'object' && customer?.name) || lead.guestName || 'Guest',
       customerEmail: (typeof customer === 'object' && customer?.email) || lead.guestEmail || '',
       customerPhone: (typeof customer === 'object' && customer?.phone) || lead.guestPhone || '',
-      vendor: vendor.companyName || 'Vendor',
+      vendor: vendor.companyName || 'Not assigned',
+      source: b.source || 'quote',
       vendorId: vendor._id ? String(vendor._id) : undefined,
       company: b.companyId?.companyName || null,
       companyId: b.companyId?._id ? String(b.companyId._id) : b.companyId ? String(b.companyId) : null,
@@ -208,14 +212,50 @@ export const getBookingDetail = async (id) => {
   };
 };
 
+/** Direct online bookings arrive without an operator; the admin gives the trip to one here. */
+const assignOperator = async (booking, vendorId, adminUserId) => {
+  if (booking.source !== 'instant') throw new ApiError(400, 'This booking came from an operator quote, so its operator cannot be changed');
+  if (['completed', 'cancelled'].includes(booking.rawStatus)) throw new ApiError(400, 'This booking is already closed');
+  const vendor = await Vendor.findById(vendorId).populate('userId', 'email');
+  if (!vendor || vendor.status !== 'active') throw new ApiError(400, 'Choose an active operator');
+  const changed = String(booking.vendorId) !== String(vendor._id);
+  if (!changed) return;
+  booking.vendorId = vendor._id;
+  booking.assignedBusId = null;
+  booking.driver = {};
+  await booking.save();
+  const { appendBookingEvent, rebuildBookingSearchText } = await import('./bookingLifecycle.service.js');
+  const { notifyChannels } = await import('./notify.service.js');
+  await Invoice.updateOne({ bookingId: booking._id }, { vendorId: vendor._id });
+  await appendBookingEvent({ bookingId: booking._id, type: 'assignment', message: `Operator assigned: ${vendor.companyName}`, meta: { vendorId: String(vendor._id) }, createdBy: adminUserId });
+  await rebuildBookingSearchText(booking._id);
+  if (vendor.userId) {
+    await notifyChannels({
+      userId: vendor.userId._id,
+      email: vendor.userId.email,
+      subject: 'New trip assigned to you',
+      body: `A confirmed trip (LBR-${String(booking._id).slice(-8).toUpperCase()}) was assigned to ${vendor.companyName}. Open Bookings in your vendor panel to add the bus and driver.`,
+      type: 'booking',
+      href: '/vendor/bookings',
+      recipientType: 'vendor',
+    });
+  }
+};
+
 export const updateBooking = async (id, payload, adminUserId = null) => {
   const booking = await Booking.findById(id);
   if (!booking) throw new ApiError(404, 'Booking not found');
-  const { applyBookingStatusChange, appendBookingEvent, rebuildBookingSearchText } = await import(
+  const { applyBookingStatusChange, appendBookingEvent, notifyBookingConfirmed, rebuildBookingSearchText } = await import(
     './bookingLifecycle.service.js'
   );
+  if (payload.vendorId) await assignOperator(booking, payload.vendorId, adminUserId);
+  if (['on_trip', 'completed'].includes(payload.status) && !booking.vendorId) {
+    throw new ApiError(400, 'Assign an operator to this booking first');
+  }
   if (payload.status) {
+    const newlyConfirmed = payload.status === 'confirmed' && booking.rawStatus === 'pending_payment';
     await applyBookingStatusChange(booking, payload.status, { userId: adminUserId });
+    if (newlyConfirmed) await notifyBookingConfirmed(booking).catch(() => {});
   }
   if (payload.driver) {
     booking.driver = {
@@ -352,7 +392,12 @@ const payoutStatusDisplay = (s) => {
 };
 
 export const listPayments = async () => {
-  const bookings = await Booking.find().populate('vendorId', 'companyName').lean();
+  const bookings = await Booking.find().sort({ createdAt: -1 }).populate('vendorId', 'companyName').lean();
+  const onlinePaid = await Payment.aggregate([
+    { $match: { status: 'paid', razorpayPaymentId: { $ne: '' } } },
+    { $group: { _id: '$bookingId', paise: { $sum: { $subtract: ['$amountPaise', { $ifNull: ['$refundedPaise', 0] }] } } } },
+  ]);
+  const refundableByBooking = new Map(onlinePaid.map((r) => [String(r._id), r.paise / 100]));
   const settings = await Setting.findOne().sort({ createdAt: -1 }).lean();
   const commissionPct = settings?.vendorCommissionPercentage ?? 10;
   return {
@@ -364,35 +409,29 @@ export const listPayments = async () => {
       commission: formatInr(vendorCommissionAmount(b.subtotal, commissionPct)),
       payout: formatInr(vendorNetAfterCommission(b.subtotal, commissionPct)),
       status: payoutStatusDisplay(b.payoutStatus),
+      paid: formatInr(b.amountPaid),
+      refunded: formatInr(b.amountRefunded),
+      refundableAmount: refundableByBooking.get(String(b._id)) || 0,
       date: b.updatedAt ? new Date(b.updatedAt).toLocaleDateString('en-IN') : '—',
       bookingId: String(b._id),
     })),
   };
 };
 
-export const refundPayment = async (payId) => {
-  let booking = null;
-  if (payId.startsWith('PAY-')) {
-    const suffix = payId.slice(4).toLowerCase();
-    const all = await Booking.find().lean();
-    booking = all.find((b) => String(b._id).replace(/-/g, '').toLowerCase().endsWith(suffix)) || null;
-  } else {
-    booking = await Booking.findById(payId).lean();
-  }
-  if (booking) {
-    const bdoc = await Booking.findById(booking._id);
-    bdoc.payoutStatus = 'refunded';
-    bdoc.rawStatus = 'cancelled';
-    bdoc.displayStatus = displayStatusFromRaw('cancelled');
-    await bdoc.save();
-    await Payment.updateMany({ bookingId: bdoc._id }, { $set: { status: 'refunded' } });
-    return { ok: true };
-  }
-  const payment = await Payment.findById(payId);
-  if (!payment) throw new ApiError(404, 'Payment not found');
-  payment.status = 'refunded';
-  await payment.save();
-  return { ok: true };
+export const refundPayment = async (bookingId, { amount = null } = {}, adminUserId = null) => {
+  const { refundBooking } = await import('./payment.service.js');
+  const result = await refundBooking(bookingId, { amount, adminUserId });
+  const { writeAudit } = await import('./audit.service.js');
+  await writeAudit({
+    actorId: adminUserId,
+    actorRole: 'admin',
+    action: 'payment.refund',
+    entityType: 'Booking',
+    entityId: String(bookingId),
+    message: `Refunded ₹${result.refunded.toFixed(2)}`,
+    meta: result,
+  });
+  return result;
 };
 
 export const listCms = async () => {
@@ -432,6 +471,8 @@ const mapSettingToDto = (s) => ({
   quoteWindowHours: s.quoteWindowHours ?? 24,
   payoutType: s.payoutMode || 'automatic',
   payoutTrigger: s.payoutTrigger || 'completion',
+  instantBookingEnabled: s.instantBookingEnabled !== false,
+  advancePercent: s.advancePercent ?? 30,
 });
 
 export const getSettings = async () => {
@@ -463,6 +504,8 @@ export const updateSettings = async (payload) => {
   if (p.quoteWindowHours != null) settings.quoteWindowHours = Number(p.quoteWindowHours);
   if (p.payoutType != null) settings.payoutMode = p.payoutType;
   if (p.payoutTrigger != null) settings.payoutTrigger = p.payoutTrigger;
+  if (typeof p.instantBookingEnabled === 'boolean') settings.instantBookingEnabled = p.instantBookingEnabled;
+  if (p.advancePercent != null) settings.advancePercent = Number(p.advancePercent);
   await settings.save();
   return mapSettingToDto(settings);
 };
@@ -550,5 +593,70 @@ export const listQuotes = async () => {
       amount: formatInr(q.amount),
       status: q.status,
     })),
+  };
+};
+
+/** Every trip request with the quotations it received, newest first. */
+export const listLeads = async ({ q = '', status = '', page = 1, limit = 25 } = {}) => {
+  const filter = {};
+  if (status === 'waiting' || status === 'quoted') {
+    Object.assign(filter, { acceptedQuoteId: null, directBookingId: null });
+    const quoted = await Quote.distinct('leadId');
+    filter._id = status === 'quoted' ? { $in: quoted } : { $nin: quoted };
+  } else if (status === 'booked') {
+    filter.$and = [{ $or: [{ acceptedQuoteId: { $ne: null } }, { directBookingId: { $ne: null } }] }];
+  }
+  if (String(q).trim()) {
+    const re = new RegExp(escapeRegex(String(q).trim()), 'i');
+    filter.$or = ['guestName', 'guestPhone', 'guestEmail', 'pickup', 'drop'].map((key) => ({ [key]: re }));
+  }
+  const size = Math.min(100, Math.max(1, Number(limit) || 25));
+  const current = Math.max(1, Number(page) || 1);
+  const [rows, total] = await Promise.all([
+    Lead.find(filter).sort({ createdAt: -1 }).skip((current - 1) * size).limit(size)
+      .populate('customerId', 'name email phone').populate('companyId', 'companyName').lean(),
+    Lead.countDocuments(filter),
+  ]);
+  const ids = rows.map((l) => l._id);
+  const [quotes, bookings] = await Promise.all([
+    Quote.find({ leadId: { $in: ids } }).sort({ amount: 1 }).populate('vendorId', 'companyName').lean(),
+    Booking.find({ leadId: { $in: ids } }).select('leadId rawStatus').lean(),
+  ]);
+  return {
+    total,
+    page: current,
+    pages: Math.max(1, Math.ceil(total / size)),
+    leads: rows.map((l) => {
+      const own = quotes.filter((x) => String(x.leadId) === String(l._id));
+      const booking = bookings.find((b) => String(b.leadId) === String(l._id));
+      return {
+        id: String(l._id),
+        customer: l.guestName || l.customerId?.name || 'Guest',
+        phone: l.guestPhone || l.customerId?.phone || '',
+        email: l.guestEmail || l.customerId?.email || '',
+        company: l.companyId?.companyName || '',
+        from: l.pickup,
+        to: l.drop,
+        date: l.journeyDate,
+        time: l.journeyTime,
+        returnDate: l.returnDate || '',
+        passengers: l.passengers,
+        bus: l.busType || '',
+        purpose: l.purpose || '',
+        notes: l.notes || '',
+        source: l.source || 'form',
+        receivedAt: l.createdAt,
+        status: booking ? displayStatusFromRaw(booking.rawStatus) : own.length ? 'Quotes received' : 'Waiting for quotes',
+        bookingId: booking ? String(booking._id) : null,
+        quotes: own.map((x) => ({
+          id: String(x._id),
+          vendor: x.vendorId?.companyName || 'Vendor',
+          amount: formatInr(x.amount),
+          inclusions: x.inclusions || '',
+          terms: x.terms || '',
+          status: x.status,
+        })),
+      };
+    }),
   };
 };

@@ -1,5 +1,7 @@
 import { NotificationLog } from '../models/NotificationLog.js';
+import { User } from '../models/User.js';
 import { UserNotification } from '../models/UserNotification.js';
+import { Vendor } from '../models/Vendor.js';
 import { sendEmail } from '../integrations/mailer.js';
 import { logger } from '../utils/logger.js';
 
@@ -74,3 +76,16 @@ export const notifyChannels = async ({
   logger.info('notify_channels', { subject, channels: ['email', 'inapp'], results });
   return results;
 };
+
+/** Bell notifications for a group of panel users. Never blocks the action that caused them. */
+const notifyInApp = async (userIds, { title, body = '', type = 'info', href = '' }) => {
+  const rows = userIds.filter(Boolean).map((userId) => ({ userId, title, body, type, href }));
+  if (!rows.length) return;
+  await UserNotification.insertMany(rows).catch((err) => logger.error('inapp_notify_failed', { message: err.message }));
+};
+
+export const notifyAdmins = async (notice) =>
+  notifyInApp(await User.find({ role: 'admin', blocked: { $ne: true } }).distinct('_id'), notice);
+
+export const notifyVendors = async (vendorIds, notice) =>
+  notifyInApp(await Vendor.find({ _id: { $in: vendorIds } }).distinct('userId'), notice);

@@ -1,3 +1,4 @@
+import { escapeRegex } from '../utils/escapeRegex.js';
 import { Driver } from '../models/Driver.js';
 import { Booking } from '../models/Booking.js';
 import { Bus } from '../models/Bus.js';
@@ -11,7 +12,7 @@ export const listDrivers = async (vendorId, query = {}) => {
   const filter = vendorId ? { vendorId } : {};
   if (query.status) filter.status = query.status;
   if (query.q) {
-    const rx = new RegExp(String(query.q), 'i');
+    const rx = new RegExp(escapeRegex(query.q), 'i');
     filter.$or = [{ name: rx }, { phone: rx }, { licenseNumber: rx }];
   }
   const { page, limit, skip } = parsePagination(query);

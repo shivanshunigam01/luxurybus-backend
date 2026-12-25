@@ -6,7 +6,7 @@ const schema = new mongoose.Schema(
     target: { type: String, required: true, lowercase: true, trim: true, index: true },
     purpose: {
       type: String,
-      enum: ['vendor_register', 'login', 'verify'],
+      enum: ['vendor_register', 'login', 'verify', 'password_reset'],
       default: 'vendor_register',
     },
     codeHash: { type: String, required: true },

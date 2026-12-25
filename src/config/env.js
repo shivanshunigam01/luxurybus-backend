@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
 import { z } from 'zod';
-dotenv.config();
+// .env.local is ignored by Git, so real secrets belong there. The first file that sets a value wins.
+dotenv.config({ path: ['.env.local', '.env'] });
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.string().default('4000').transform(Number),
@@ -24,6 +25,7 @@ const schema = z.object({
   SMTP_PASS: z.string().default(''),
   SMTP_FROM: z.string().default(''),
   BOOKING_ALERT_EMAIL: z.string().default(''),
+  TRUST_PROXY: z.coerce.number().int().min(0).default(0),
   FARE_BASE_INR: z.coerce.number().default(1500),
   FARE_PER_KM_INR: z.coerce.number().default(35),
   FARE_PER_DAY_INR: z.coerce.number().default(8000),

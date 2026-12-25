@@ -6,9 +6,15 @@ import { User } from '../models/User.js';
 import { Vendor } from '../models/Vendor.js';
 import { Setting } from '../models/Setting.js';
 import { Invoice } from '../models/Invoice.js';
-import { Payment } from '../models/Payment.js';
 import { ApiError } from '../utils/ApiError.js';
-import { formatInr, displayStatusFromRaw, paymentLabelFromBooking } from '../utils/formatters.js';
+import { formatInr, displayStatusFromRaw, paymentLabelFromBooking, toPublicUser } from '../utils/formatters.js';
+import {
+  appendBookingEvent,
+  applyBookingStatusChange,
+  claimLeadForQuote,
+  rebuildBookingSearchText,
+  settleQuotes,
+} from './bookingLifecycle.service.js';
 
 const ADVANCE_FRAC = 0.3;
 
@@ -49,12 +55,15 @@ export const getBookings = async (userId) => {
   const gstRatePercent = settings?.gstPercentage ?? 18;
   const [rows, pendingLeads] = await Promise.all([
     Booking.find({ customerId: userId }).sort({ createdAt: -1 }).populate('leadId').populate('vendorId', 'companyName').lean(),
-    Lead.find({ customerId: userId, acceptedQuoteId: null }).sort({ createdAt: -1 }).lean(),
+    Lead.find({ customerId: userId, acceptedQuoteId: null, directBookingId: null }).sort({ createdAt: -1 }).lean(),
   ]);
   const bookingIds = rows.map((b) => b._id);
   const invoices = bookingIds.length
     ? await Invoice.find({ bookingId: { $in: bookingIds } }).lean()
     : [];
+  const reviewedIds = new Set(
+    (await Review.find({ customerId: userId, bookingId: { $ne: null } }).distinct('bookingId')).map(String),
+  );
   const invoiceByBooking = new Map(invoices.map((inv) => [String(inv.bookingId), inv]));
 
   const bookingRows = rows.map((b) => {
@@ -71,7 +80,9 @@ export const getBookings = async (userId) => {
       to: lead.drop || '',
       date: lead.journeyDate ? new Date(lead.journeyDate).toLocaleDateString('en-IN') : '—',
       bus: lead.busType || '—',
-      vendor: vendor.companyName || 'Vendor',
+      vendor: vendor.companyName || 'Operator being assigned',
+      driver: b.driver?.name ? { name: b.driver.name, phone: b.driver.phone || '' } : null,
+      reviewed: reviewedIds.has(String(b._id)),
       status: b.displayStatus || displayStatusFromRaw(b.rawStatus),
       rawStatus: b.rawStatus,
       amount: formatInr(b.totalWithGst),
@@ -114,72 +125,12 @@ export const getBookings = async (userId) => {
   };
 };
 
-const applyPaymentToBooking = async (booking, amount, purpose, userId) => {
-  if (amount <= 0) throw new ApiError(400, 'No payable amount for this purpose');
-  const prev = booking.rawStatus;
-  booking.amountPaid = Math.round((Number(booking.amountPaid || 0) + amount) * 100) / 100;
-  if (booking.amountPaid >= booking.advanceRequired && booking.rawStatus === 'pending_payment') {
-    booking.rawStatus = 'confirmed';
-  }
-  if (booking.amountPaid >= booking.totalWithGst - 0.01 && booking.rawStatus === 'pending_payment') {
-    booking.rawStatus = 'confirmed';
-  }
-  booking.displayStatus = displayStatusFromRaw(booking.rawStatus);
-  await booking.save();
-
-  await Payment.create({
-    bookingId: booking._id,
-    razorpayOrderId: `manual-${booking._id}-${Date.now()}-${purpose}`,
-    amountPaise: Math.round(amount * 100),
-    currency: 'INR',
-    purpose,
-    status: 'paid',
-    raw: { source: 'manual', recordedAt: new Date().toISOString() },
-  });
-
-  const { appendBookingEvent, ensureInvoiceForBooking, rebuildBookingSearchText } = await import(
-    './bookingLifecycle.service.js'
-  );
-  await appendBookingEvent({
-    bookingId: booking._id,
-    type: 'payment',
-    message: `Payment of ${formatInr(amount)} recorded (${purpose})`,
-    meta: { amount, purpose },
-    createdBy: userId,
-  });
-  if (prev !== booking.rawStatus) {
-    await appendBookingEvent({
-      bookingId: booking._id,
-      type: 'status',
-      message: `Status changed from ${prev} to ${booking.rawStatus}`,
-      meta: { from: prev, to: booking.rawStatus },
-      createdBy: userId,
-    });
-    await ensureInvoiceForBooking(booking._id);
-  }
-  await rebuildBookingSearchText(booking._id);
-  return booking;
-};
-
-export const recordBookingPayment = async (bookingId, userId, purpose) => {
-  const booking = await ensureBookingOwner(bookingId, userId);
-  if (booking.rawStatus === 'cancelled') throw new ApiError(400, 'Cancelled booking cannot be paid');
-  const remaining = Math.max(0, Number(booking.totalWithGst) - Number(booking.amountPaid || 0));
-  let amount = 0;
-  if (purpose === 'full') amount = remaining;
-  else if (purpose === 'advance') amount = Math.max(0, Number(booking.advanceRequired) - Number(booking.amountPaid || 0));
-  else if (purpose === 'balance') amount = remaining;
-  else throw new ApiError(400, 'Invalid payment purpose');
-  if (amount <= 0) throw new ApiError(400, 'No payment pending');
-  await applyPaymentToBooking(booking, amount, purpose, userId);
-  return { ok: true, bookingId: String(booking._id), bookingRef: bookingRef(booking._id) };
-};
-
 export const cancelBooking = async (bookingId, userId) => {
   const booking = await ensureBookingOwner(bookingId, userId);
-  booking.rawStatus = 'cancelled';
-  booking.displayStatus = displayStatusFromRaw('cancelled');
-  await booking.save();
+  if (!['pending_payment', 'confirmed'].includes(booking.rawStatus)) {
+    throw new ApiError(400, 'This booking can no longer be cancelled online. Please contact support.');
+  }
+  await applyBookingStatusChange(booking, 'cancelled', { userId, note: 'Cancelled by customer' });
   return { ok: true };
 };
 
@@ -188,7 +139,7 @@ export const getQuotes = async (userId) => {
   const leadIds = await Lead.find({ customerId: userId }).distinct('_id');
   const quotes = await Quote.find({ leadId: { $in: leadIds }, status: 'pending' })
     .populate('vendorId', 'companyName rating')
-    .populate('leadId', 'pickup drop busType')
+    .populate('leadId', 'pickup drop busType journeyDate')
     .sort({ createdAt: -1 })
     .lean();
   return {
@@ -206,10 +157,12 @@ export const getQuotes = async (userId) => {
         quoteSubtotal: totals.subtotal,
         gstAmount: totals.gstAmount,
         totalWithGst: totals.totalWithGst,
-        rating: vendor.rating ?? 4.2,
+        rating: vendor.rating || 0,
         responseTime: `${q.responseMinutes ?? 0} min`,
         responseMinutes: q.responseMinutes ?? 0,
         inclusions: q.inclusions ?? '',
+        terms: q.terms ?? '',
+        date: lead.journeyDate ? new Date(lead.journeyDate).toLocaleDateString('en-IN') : '',
       };
     }),
   };
@@ -242,11 +195,7 @@ export const acceptQuote = async (quoteId, userId, body = {}) => {
   const commissionDeducted = totals.subtotal * commissionRate;
   const advanceRequired = paymentType === 'full' ? totals.totalWithGst : Math.round(totals.totalWithGst * ADVANCE_FRAC * 100) / 100;
   const payoutAmount = totals.subtotal - commissionDeducted;
-  lead.acceptedQuoteId = quote._id;
-  await lead.save();
-  await Quote.updateMany({ leadId: lead._id, _id: { $ne: quote._id } }, { status: 'declined' });
-  quote.status = 'accepted';
-  await quote.save();
+  const releaseLead = await claimLeadForQuote(lead, quote);
   const booking = await Booking.create({
     leadId: lead._id,
     quoteId: quote._id,
@@ -265,8 +214,11 @@ export const acceptQuote = async (quoteId, userId, body = {}) => {
     displayStatus: displayStatusFromRaw('pending_payment'),
     commissionDeducted,
     payoutAmount,
+  }).catch(async (err) => {
+    await releaseLead();
+    throw err;
   });
-  const { appendBookingEvent, rebuildBookingSearchText } = await import('./bookingLifecycle.service.js');
+  await settleQuotes(lead, quote);
   await appendBookingEvent({
     bookingId: booking._id,
     type: 'status',
@@ -291,7 +243,7 @@ export const acceptQuote = async (quoteId, userId, body = {}) => {
       userId,
       email: user.email,
       phone: user.phone,
-      subject: 'Booking confirmed — complete payment',
+      subject: 'Booking created — complete payment to confirm',
       body: `Your booking ${bookingRef(booking._id)} is ready. Amount due: ₹${totals.totalWithGst}.`,
       channels: ['email', 'inapp'],
       type: 'booking',
@@ -306,6 +258,7 @@ export const declineQuote = async (quoteId, userId) => {
   if (!quote) throw new ApiError(404, 'Quote not found');
   const lead = await Lead.findById(quote.leadId);
   if (!lead || String(lead.customerId) !== String(userId)) throw new ApiError(403, 'Access denied for this quote');
+  if (quote.status !== 'pending') throw new ApiError(409, 'This quote is no longer available');
   quote.status = 'declined';
   await quote.save();
   return { ok: true };
@@ -323,31 +276,29 @@ export const getReviews = async (userId) => {
   };
 };
 
-export const createReview = async (payload, userId) => {
-  if (payload.bookingId) {
-    const booking = await ensureBookingOwner(payload.bookingId, userId);
-    if (booking.rawStatus !== 'completed') throw new ApiError(400, 'Review can only be posted after trip completion');
-    if (await Review.findOne({ bookingId: payload.bookingId, customerId: userId })) throw new ApiError(409, 'Review already exists');
-    return Review.create({
-      bookingId: payload.bookingId,
-      customerId: userId,
-      vendorId: payload.vendorId,
-      rating: payload.rating,
-      comment: payload.comment || '',
-    });
-  }
-  const vendor = await Vendor.findById(payload.vendorId);
-  if (!vendor) throw new ApiError(404, 'Vendor not found');
-  return Review.create({
-    bookingId: null,
-    customerId: userId,
-    vendorId: payload.vendorId,
-    rating: payload.rating,
-    comment: payload.comment || '',
-  });
+const refreshVendorRating = async (vendorId) => {
+  const [stats] = await Review.aggregate([
+    { $match: { vendorId } },
+    { $group: { _id: null, average: { $avg: '$rating' } } },
+  ]);
+  await Vendor.updateOne({ _id: vendorId }, { rating: Math.round((stats?.average || 0) * 10) / 10 });
 };
 
-export const updateProfile = async (userId, payload) => {
-  const user = await User.findByIdAndUpdate(userId, payload, { new: true });
-  return { user: { id: String(user._id), email: user.email, name: user.name, phone: user.phone, role: user.role } };
+/** Reviews belong to a finished trip; the vendor is taken from the booking, never from the request. */
+export const createReview = async ({ bookingId, rating, comment = '' }, userId) => {
+  const booking = await ensureBookingOwner(bookingId, userId);
+  if (booking.rawStatus !== 'completed') throw new ApiError(400, 'You can review a trip after it is completed');
+  if (await Review.findOne({ bookingId, customerId: userId })) throw new ApiError(409, 'You already reviewed this trip');
+  const review = await Review.create({ bookingId, customerId: userId, vendorId: booking.vendorId, rating, comment });
+  await refreshVendorRating(booking.vendorId);
+  return { ok: true, id: String(review._id) };
+};
+
+export const updateProfile = async (userId, { name, phone }) => {
+  const changes = {};
+  if (name !== undefined) changes.name = name;
+  if (phone !== undefined) changes.phone = phone;
+  const user = await User.findByIdAndUpdate(userId, { $set: changes }, { new: true });
+  if (!user) throw new ApiError(404, 'User not found');
+  return { user: toPublicUser(user) };
 };

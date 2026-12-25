@@ -48,5 +48,17 @@ export const vendorRegisterSchema = z.object({
 });
 export const googleSchema = z.object({ body: z.object({ idToken: z.string().min(10) }), params: z.object({}).optional(), query: z.object({}).optional() });
 export const googleVendorRegisterSchema = z.object({ body: z.object({ idToken: z.string().min(10), companyName: z.string().min(2), phone: z.string().optional(), operatingCities: z.string().optional(), city: z.string().optional() }), params: z.object({}).optional(), query: z.object({}).optional() });
-export const googleAdminRegisterSchema = z.object({ body: z.object({ idToken: z.string().min(10) }), params: z.object({}).optional(), query: z.object({}).optional() });
-
+export const forgotPasswordSchema = z.object({
+  body: z.object({ email: z.string().email() }),
+  params: z.object({}).optional(),
+  query: z.object({}).optional(),
+});
+export const resetPasswordSchema = z.object({
+  body: z.object({
+    email: z.string().email(),
+    code: z.string().regex(/^\d{6}$/, 'Enter the 6-digit code'),
+    password: z.string().min(8, 'Password must be at least 8 characters'),
+  }),
+  params: z.object({}).optional(),
+  query: z.object({}).optional(),
+});

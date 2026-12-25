@@ -7,7 +7,12 @@ import { NotificationLog } from '../models/NotificationLog.js';
 import { VendorWalletTransaction } from '../models/VendorWalletTransaction.js';
 import { User } from '../models/User.js';
 import { ApiError } from '../utils/ApiError.js';
-import { uploadBufferToCloudinary, destroyFromCloudinary } from '../integrations/cloudinary.js';
+import {
+  destroyPrivateDocument,
+  privateDocumentUrl,
+  uploadBufferToCloudinary,
+  uploadPrivateDocument,
+} from '../integrations/cloudinary.js';
 import { sendEmail } from '../integrations/mailer.js';
 import { normalizeBusPayload } from './content.service.js';
 import { formatInr } from '../utils/formatters.js';
@@ -28,6 +33,20 @@ const getVendorOrThrow = async (vendorId) => {
   if (!vendor) throw new ApiError(404, 'Vendor not found');
   return vendor;
 };
+
+const documentView = (doc) => ({
+  url: privateDocumentUrl(doc),
+  fileName: doc?.fileName || '',
+  status: doc?.status || 'missing',
+  remark: doc?.remark || '',
+  uploadedAt: doc?.uploadedAt || null,
+  reviewedAt: doc?.reviewedAt || null,
+});
+
+const withDocumentLinks = (documents = {}) => ({
+  ...Object.fromEntries(DOC_KEYS.map((key) => [key, documents?.[key] ? documentView(documents[key]) : documentView()])),
+  vehicleImages: (documents?.vehicleImages || []).map(documentView),
+});
 
 const notifyVendor = async (vendor, subject, body) => {
   const user = await User.findById(vendor.userId).select('email name');
@@ -64,9 +83,7 @@ export const getVendorPortalProfile = async (vendorId) => {
     logoUrl: vendor.logoUrl || '',
     documentsStatus: vendor.documentsStatus || 'incomplete',
     registrationStep: vendor.registrationStep || 1,
-    documents: vendor.documents
-      ? JSON.parse(JSON.stringify(vendor.documents))
-      : {},
+    documents: withDocumentLinks(vendor.documents),
   };
   return {
     user: {
@@ -109,21 +126,12 @@ export const uploadVendorDocument = async (vendorId, docKey, file) => {
   }
   if (!file?.buffer?.length) throw new ApiError(400, 'File required');
   const vendor = await getVendorOrThrow(vendorId);
-  let up;
-  try {
-    up = await uploadBufferToCloudinary(
-      file.buffer,
-      `luxurybus/vendors/${vendorId}/docs`,
-      file.originalname,
-    );
-  } catch (error) {
-    throw new ApiError(500, error?.message || 'Document upload failed');
-  }
-  if (!up?.secure_url) throw new ApiError(500, 'Document upload failed');
+  const stored = await uploadPrivateDocument(file.buffer, `luxurybus/vendors/${vendorId}/docs`);
 
   const docPayload = {
-    url: up.secure_url,
-    publicId: up.public_id || '',
+    url: '',
+    ...stored,
+    deliveryType: 'authenticated',
     fileName: file.originalname || 'document',
     status: 'pending',
     uploadedAt: new Date(),
@@ -140,9 +148,9 @@ export const uploadVendorDocument = async (vendorId, docKey, file) => {
     );
   } else {
     const prev = vendor.documents?.[docKey];
-    if (prev?.publicId) await destroyFromCloudinary(prev.publicId).catch(() => null);
     $set[`documents.${docKey}`] = docPayload;
     await Vendor.updateOne({ _id: vendorId }, { $set });
+    if (prev?.publicId) await destroyPrivateDocument(prev).catch(() => null);
   }
   return getVendorPortalProfile(vendorId);
 };
@@ -326,6 +334,7 @@ export const adminGetVendorDetail = async (id) => {
   return {
     vendor: {
       ...vendor,
+      documents: withDocumentLinks(vendor.documents),
       id: String(vendor._id),
       owner: vendor.userId?.name || vendor.ownerName,
       email: vendor.userId?.email,
@@ -342,6 +351,8 @@ export const adminGetVendorDetail = async (id) => {
 export const adminUpdateVendorStatus = async (id, payload, adminUser) => {
   const vendor = await getVendorOrThrow(id);
   if (payload.status) {
+    if (payload.status === 'blocked') await User.updateOne({ _id: vendor.userId }, { blocked: true });
+    else if (vendor.status === 'blocked') await User.updateOne({ _id: vendor.userId }, { blocked: false });
     vendor.status = payload.status;
     if (payload.status === 'active') {
       vendor.verifiedAt = new Date();
@@ -383,7 +394,7 @@ export const adminReviewDocument = async (vendorId, docKey, { status, remark }, 
       reviewedAt: new Date(),
     }));
   } else {
-    if (!vendor.documents[docKey]?.url) throw new ApiError(400, 'Document not uploaded');
+    if (!vendor.documents[docKey]?.url && !vendor.documents[docKey]?.publicId) throw new ApiError(400, 'Document not uploaded');
     vendor.documents[docKey].status = status;
     vendor.documents[docKey].remark = remark || '';
     vendor.documents[docKey].reviewedAt = new Date();

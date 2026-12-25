@@ -9,7 +9,8 @@ export const login = asyncHandler(async (req, res) => res.json(await AuthService
 export const vendorRegister = asyncHandler(async (req, res) => res.status(201).json(await AuthService.registerVendor(req.validated.body)));
 export const google = asyncHandler(async (req, res) => res.json(await AuthService.googleLogin(req.validated.body)));
 export const googleVendorRegister = asyncHandler(async (req, res) => res.status(201).json(await AuthService.googleRegisterVendor(req.validated.body)));
-export const googleAdminRegister = asyncHandler(async (req, res) => res.status(201).json(await AuthService.googleRegisterAdmin(req.validated.body)));
+export const forgotPassword = asyncHandler(async (req, res) => res.json(await AuthService.requestPasswordReset(req.validated.body)));
+export const resetPassword = asyncHandler(async (req, res) => res.json(await AuthService.resetPassword(req.validated.body)));
 export const me = asyncHandler(async (req, res) => res.json(await AuthService.getCurrentUser(req.user.sub)));
 export const sendOtp = asyncHandler(async (req, res) =>
   res.json(await OtpService.sendOtp(req.validated.body)),

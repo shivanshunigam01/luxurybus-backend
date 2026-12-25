@@ -55,6 +55,7 @@ export const getAdminAnalytics = async (query = {}) => {
       bookingsByDay[k] = (bookingsByDay[k] || 0) + 1;
       revenueByDay[k] = (revenueByDay[k] || 0) + Number(b.totalWithGst || 0);
       statusMap[b.rawStatus] = (statusMap[b.rawStatus] || 0) + 1;
+      if (!b.vendorId) continue;
       const vid = String(b.vendorId);
       vendorRevenue[vid] = (vendorRevenue[vid] || 0) + Number(b.totalWithGst || 0);
     }

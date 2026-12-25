@@ -6,6 +6,8 @@ import { signAccessToken } from '../utils/jwt.js';
 import { toPublicUser } from '../utils/formatters.js';
 import { verifyGoogleIdToken } from '../integrations/googleOAuth.js';
 import { linkGuestLeadsToUser } from './leadLink.service.js';
+import { sendPasswordResetOtp, consumePasswordResetOtp } from './otp.service.js';
+import { logger } from '../utils/logger.js';
 
 const assertAllowed = (user) => {
   if (user.blocked) throw new ApiError(403, 'User is blocked');
@@ -114,7 +116,7 @@ export const registerVendor = async (p) => {
 export const googleLogin = async ({ idToken }) => {
   const payload = await verifyGoogleIdToken(idToken);
   const email = payload.email?.toLowerCase();
-  if (!email) throw new ApiError(400, 'Google account email missing');
+  if (!email || !payload.email_verified) throw new ApiError(400, 'A verified Google account email is required');
   let user = await User.findOne({ $or: [{ email }, { googleId: payload.sub }] });
   if (!user) {
     user = await User.create({ email, name: payload.name || 'Google User', googleId: payload.sub, role: 'customer' });
@@ -127,14 +129,19 @@ export const googleLogin = async ({ idToken }) => {
     await linkGuestLeadsToUser(user._id, { email: user.email, phone: user.phone });
   }
   return {
-    token: signAccessToken({ sub: String(user._id), role: user.role, vendorId: user.vendorId ? String(user.vendorId) : null }),
+    token: signAccessToken({
+      sub: String(user._id),
+      role: user.role,
+      vendorId: user.vendorId ? String(user.vendorId) : null,
+      companyId: user.companyId ? String(user.companyId) : null,
+    }),
     user: toPublicUser(user),
   };
 };
 export const googleRegisterVendor = async ({ idToken, companyName, phone = '', operatingCities = '', city = '' }) => {
   const payload = await verifyGoogleIdToken(idToken);
   const email = payload.email?.toLowerCase();
-  if (!email) throw new ApiError(400, 'Google account email missing');
+  if (!email || !payload.email_verified) throw new ApiError(400, 'A verified Google account email is required');
   let user = await User.findOne({ $or: [{ email }, { googleId: payload.sub }] });
   if (user) {
     if (user.role !== 'vendor') throw new ApiError(409, 'This Google account is already registered with another role');
@@ -157,23 +164,27 @@ export const googleRegisterVendor = async ({ idToken, companyName, phone = '', o
   await user.save();
   return { token: signAccessToken({ sub: String(user._id), role: user.role, vendorId: String(vendor._id) }), user: toPublicUser(user) };
 };
-export const googleRegisterAdmin = async ({ idToken }) => {
-  const payload = await verifyGoogleIdToken(idToken);
-  const email = payload.email?.toLowerCase();
-  if (!email) throw new ApiError(400, 'Google account email missing');
-  let user = await User.findOne({ $or: [{ email }, { googleId: payload.sub }] });
-  if (user) {
-    if (user.role !== 'admin') throw new ApiError(409, 'This Google account is already registered with another role');
-    if (!user.googleId) {
-      user.googleId = payload.sub;
-      await user.save();
-    }
-    assertAllowed(user);
-    return { token: signAccessToken({ sub: String(user._id), role: user.role, vendorId: null }), user: toPublicUser(user) };
+/** Always answers the same way so nobody can find out which emails have accounts. */
+export const requestPasswordReset = async ({ email }) => {
+  const user = await User.findOne({ email: email.toLowerCase().trim() }).select('_id email blocked').lean();
+  if (user && !user.blocked) {
+    // Not awaited: a slower reply would reveal that the account exists.
+    sendPasswordResetOtp(user.email).catch((err) => logger.error('password_reset_send_failed', { message: err.message }));
   }
-  user = await User.create({ email, name: payload.name || 'Admin User', googleId: payload.sub, role: 'admin' });
-  return { token: signAccessToken({ sub: String(user._id), role: user.role, vendorId: null }), user: toPublicUser(user) };
+  return { ok: true, message: 'If an account exists for this email, a reset code has been sent.' };
 };
+
+export const resetPassword = async ({ email, code, password }) => {
+  const target = email.toLowerCase().trim();
+  await consumePasswordResetOtp(target, code);
+  const user = await User.findOne({ email: target });
+  if (!user || user.blocked) throw new ApiError(400, 'Invalid or expired code. Request a new one.');
+  user.passwordHash = await hashPassword(password);
+  user.sessionsValidFrom = new Date();
+  await user.save();
+  return { ok: true, message: 'Password updated. Please log in with your new password.' };
+};
+
 export const getCurrentUser = async (userId) => {
   const user = await User.findById(userId);
   if (!user) throw new ApiError(404, 'User not found');

@@ -8,16 +8,6 @@ import { ApiError } from '../utils/ApiError.js';
 export const getDashboardStats = asyncHandler(async (req, res) => res.json(await CustomerService.getDashboardStats(req.user.sub)));
 export const getBookings = asyncHandler(async (req, res) => res.json(await CustomerService.getBookings(req.user.sub)));
 export const cancelBooking = asyncHandler(async (req, res) => res.json(await CustomerService.cancelBooking(req.params.id, req.user.sub)));
-export const payAdvance = asyncHandler(async (req, res) =>
-  res.json(await CustomerService.recordBookingPayment(req.params.id, req.user.sub, 'advance')),
-);
-export const payBalance = asyncHandler(async (req, res) =>
-  res.json(await CustomerService.recordBookingPayment(req.params.id, req.user.sub, 'balance')),
-);
-export const payFull = asyncHandler(async (req, res) =>
-  res.json(await CustomerService.recordBookingPayment(req.params.id, req.user.sub, 'full')),
-);
-
 export const customerTripVoucherPdf = asyncHandler(async (req, res) => {
   const booking = await Booking.findById(req.params.id).lean();
   if (!booking) throw new ApiError(404, 'Booking not found');
@@ -44,4 +34,4 @@ export const acceptQuote = asyncHandler(async (req, res) =>
 export const declineQuote = asyncHandler(async (req, res) => res.json(await CustomerService.declineQuote(req.params.id, req.user.sub)));
 export const getReviews = asyncHandler(async (req, res) => res.json(await CustomerService.getReviews(req.user.sub)));
 export const createReview = asyncHandler(async (req, res) => res.status(201).json(await CustomerService.createReview(req.validated.body, req.user.sub)));
-export const updateProfile = asyncHandler(async (req, res) => res.json(await CustomerService.updateProfile(req.user.sub, req.body)));
+export const updateProfile = asyncHandler(async (req, res) => res.json(await CustomerService.updateProfile(req.user.sub, req.validated.body)));

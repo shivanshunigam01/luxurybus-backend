@@ -1,3 +1,4 @@
+import { escapeRegex } from '../utils/escapeRegex.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { parsePagination, paginatedResult } from '../utils/pagination.js';
 import { logger } from '../utils/logger.js';
@@ -41,10 +42,10 @@ export const listAuditLogs = async (query = {}) => {
   if (query.q) {
     const q = String(query.q).trim();
     filter.$or = [
-      { message: new RegExp(q, 'i') },
-      { action: new RegExp(q, 'i') },
-      { actorEmail: new RegExp(q, 'i') },
-      { entityId: new RegExp(q, 'i') },
+      { message: new RegExp(escapeRegex(q), 'i') },
+      { action: new RegExp(escapeRegex(q), 'i') },
+      { actorEmail: new RegExp(escapeRegex(q), 'i') },
+      { entityId: new RegExp(escapeRegex(q), 'i') },
     ];
   }
   if (query.from || query.to) {

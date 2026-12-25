@@ -17,6 +17,7 @@ import {
   adminFleetReviewSchema,
   adminWalletSchema,
   idParamSchema,
+  refundSchema,
 } from '../validators/common.validators.js';
 import {
   companyStatusSchema,
@@ -38,6 +39,8 @@ import {
   siteFaqBodySchema,
   siteFaqUpdateSchema,
 } from '../validators/content.validators.js';
+import * as Catalog from '../controllers/catalog.controller.js';
+import { categoryCreateSchema, categoryUpdateSchema, cityCreateSchema, cityImportSchema, cityUpdateSchema } from '../validators/catalog.validators.js';
 import * as SeoController from '../controllers/seo.controller.js';
 
 const router = Router();
@@ -111,7 +114,7 @@ router.post('/vendors/:id/wallet', validate(adminWalletSchema), AdminController.
 router.get('/users', AdminController.getUsers);
 router.patch('/users/:id', validate(adminUserPatchSchema), AdminController.updateUser);
 router.get('/payments', AdminController.getPayments);
-router.post('/payments/:id/refund', validate(idParamSchema), AdminController.refundPayment);
+router.post('/payments/:id/refund', validate(refundSchema), AdminController.refundPayment);
 
 /* Legacy CMS stub — prefer /vehicle-types, /services, /blogs, /faqs */
 router.get('/cms', AdminController.getCms);
@@ -123,6 +126,16 @@ router.get('/vehicle-types', ContentController.adminListVehicleTypes);
 router.post('/vehicle-types', upload.single('image'), validate(vehicleTypeBodySchema), ContentController.adminCreateVehicleType);
 router.patch('/vehicle-types/:id', upload.single('image'), validate(vehicleTypeUpdateSchema), ContentController.adminUpdateVehicleType);
 router.delete('/vehicle-types/:id', validate(idParamSchema), ContentController.adminDeleteVehicleType);
+
+router.get('/catalog/categories', Catalog.adminCategories);
+router.post('/catalog/categories', upload.single('image'), validate(categoryCreateSchema), Catalog.adminSaveCategory);
+router.patch('/catalog/categories/:id', upload.single('image'), validate(categoryUpdateSchema), Catalog.adminSaveCategory);
+router.delete('/catalog/categories/:id', validate(idParamSchema), Catalog.adminDeleteCategory);
+router.get('/catalog/cities', Catalog.adminCities);
+router.post('/catalog/cities', upload.single('image'), validate(cityCreateSchema), Catalog.adminSaveCity);
+router.post('/catalog/cities/import', validate(cityImportSchema), Catalog.adminImportCities);
+router.patch('/catalog/cities/:id', upload.single('image'), validate(cityUpdateSchema), Catalog.adminSaveCity);
+router.delete('/catalog/cities/:id', validate(idParamSchema), Catalog.adminDeleteCity);
 
 router.get('/services', ContentController.adminListServices);
 router.post('/services', upload.single('banner'), validate(servicePageBodySchema), ContentController.adminCreateService);
@@ -153,5 +166,6 @@ router.get('/settings', AdminController.getSettings);
 router.patch('/settings', AdminController.updateSettings);
 router.get('/notification-logs', AdminController.getNotificationLogs);
 router.post('/notifications', AdminController.sendNotification);
+router.get('/leads', AdminController.getLeads);
 router.get('/quotes', AdminController.getQuotes);
 export default router;

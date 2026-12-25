@@ -4,6 +4,10 @@ const docSchema = new mongoose.Schema(
   {
     url: { type: String, default: '' },
     publicId: { type: String, default: '' },
+    /** 'authenticated' = private on Cloudinary; empty = uploaded before documents were private. */
+    deliveryType: { type: String, default: '' },
+    resourceType: { type: String, default: '' },
+    format: { type: String, default: '' },
     fileName: { type: String, default: '' },
     status: {
       type: String,

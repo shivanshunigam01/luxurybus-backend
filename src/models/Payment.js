@@ -7,6 +7,7 @@ const schema = new mongoose.Schema({
   currency: { type: String, default: 'INR' },
   purpose: { type: String, enum: ['advance', 'balance', 'full'], required: true },
   status: { type: String, enum: ['created', 'paid', 'failed', 'refunded'], default: 'created' },
+  refundedPaise: { type: Number, default: 0 },
   raw: { type: mongoose.Schema.Types.Mixed, default: null }
 }, { timestamps: true });
 export const Payment = mongoose.model('Payment', schema);

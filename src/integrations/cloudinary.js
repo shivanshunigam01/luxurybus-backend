@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { v2 as cloudinary } from 'cloudinary';
@@ -6,8 +6,9 @@ import streamifier from 'streamifier';
 
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
+import { ApiError } from '../utils/ApiError.js';
 
-const uploadsRoot = path.resolve(process.cwd(), 'uploads');
+export const uploadsRoot = path.resolve(process.cwd(), 'uploads');
 
 const isPlaceholderSecret = (value) => {
   const v = String(value || '').trim().toLowerCase();
@@ -67,10 +68,19 @@ const saveLocal = async (buffer, folder, originalName = 'file') => {
   };
 };
 
+/** Public photos are stored as WebP and at most 1600px wide, so pages stay light whatever is uploaded. */
+const photoOptions = (buffer) => {
+  const start = buffer.subarray(0, 12).toString('latin1');
+  const isPhoto = start.startsWith('\xff\xd8\xff') || start.startsWith('\x89PNG') || (start.startsWith('RIFF') && start.endsWith('WEBP')) || /^.{4}ftyp(avif|heic|heix|mif1)/s.test(start);
+  return isPhoto
+    ? { resource_type: 'image', format: 'webp', transformation: [{ width: 1600, crop: 'limit', quality: 'auto:good' }] }
+    : { resource_type: 'auto' };
+};
+
 const uploadToCloudinary = (buffer, folder) =>
   new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
-      { folder: cloudinaryFolder(folder), resource_type: 'auto' },
+      { folder: cloudinaryFolder(folder), ...photoOptions(buffer) },
       (error, result) => (error ? reject(error) : resolve(result)),
     );
     streamifier.createReadStream(buffer).pipe(stream);
@@ -92,7 +102,7 @@ export const uploadBufferToCloudinary = async (
   return saveLocal(buffer, folder, originalName);
 };
 
-export const destroyFromCloudinary = async (publicId) => {
+export const destroyFromCloudinary = async (publicId, options = {}) => {
   if (!publicId) return;
   if (String(publicId).startsWith('local:')) {
     const rel = String(publicId).slice('local:'.length);
@@ -101,6 +111,79 @@ export const destroyFromCloudinary = async (publicId) => {
     return;
   }
   if (isCloudinaryConfigured()) {
-    return cloudinary.uploader.destroy(publicId);
+    return cloudinary.uploader.destroy(publicId, options);
   }
+};
+
+/* ---------------- Private documents (Aadhaar, PAN, bank proof) ---------------- */
+
+const PRIVATE_LINK_SECONDS = 60 * 60;
+const PRIVATE_UPLOAD_PATH = /(^|\/)vendors\/[^/]+\/docs(\/|$)/;
+
+/**
+ * Identity documents go to Cloudinary as "authenticated" files, which have no public link.
+ * There is deliberately no fallback to the local uploads folder.
+ */
+export const uploadPrivateDocument = async (buffer, folder) => {
+  if (!isCloudinaryConfigured()) {
+    throw new ApiError(503, 'Document upload is not available yet. Please try again later or contact support.');
+  }
+  try {
+    const up = await new Promise((resolve, reject) => {
+      const stream = cloudinary.uploader.upload_stream(
+        { folder: cloudinaryFolder(folder), resource_type: 'auto', type: 'authenticated' },
+        (error, result) => (error ? reject(error) : resolve(result)),
+      );
+      streamifier.createReadStream(buffer).pipe(stream);
+    });
+    return { publicId: up.public_id, resourceType: up.resource_type, format: up.format || '' };
+  } catch (error) {
+    logger.error('private_document_upload_failed', { message: error?.message || String(error) });
+    throw new ApiError(502, 'Could not store the document securely. Please try again.');
+  }
+};
+
+export const destroyPrivateDocument = (doc) =>
+  doc.deliveryType === 'authenticated'
+    ? destroyFromCloudinary(doc.publicId, { type: 'authenticated', resource_type: doc.resourceType || 'image' })
+    : destroyFromCloudinary(doc.publicId);
+
+const signLocalPath = (rel, expires) =>
+  createHmac('sha256', env.JWT_SECRET).update(`private-upload:${rel}:${expires}`).digest('hex');
+
+/** Temporary link (1 hour) for someone already allowed to see the document. */
+export const privateDocumentUrl = (doc) => {
+  if (!doc?.publicId) return doc?.url || '';
+  const expires = Math.floor(Date.now() / 1000) + PRIVATE_LINK_SECONDS;
+  if (doc.deliveryType === 'authenticated') {
+    if (!isCloudinaryConfigured()) return '';
+    return cloudinary.utils.private_download_url(doc.publicId, doc.format || '', {
+      resource_type: doc.resourceType || 'image',
+      type: 'authenticated',
+      expires_at: expires,
+    });
+  }
+  if (String(doc.publicId).startsWith('local:')) {
+    const rel = String(doc.publicId).slice('local:'.length);
+    return `${publicBase()}/uploads/${rel}?expires=${expires}&signature=${signLocalPath(rel, expires)}`;
+  }
+  return doc.url || '';
+};
+
+/** Older documents may still sit in /uploads; they now open only through a signed link. */
+export const protectPrivateUploads = (req, res, next) => {
+  let rel;
+  try {
+    rel = path.posix.normalize(decodeURIComponent(req.path).replace(/\\/g, '/')).replace(/^\/+/, '');
+  } catch {
+    return res.status(400).json({ error: 'Invalid path' });
+  }
+  if (!PRIVATE_UPLOAD_PATH.test(rel.toLowerCase())) return next();
+  const expires = Number(req.query.expires);
+  const given = Buffer.from(String(req.query.signature || ''));
+  const expected = Buffer.from(signLocalPath(rel, expires));
+  const valid = expires > Date.now() / 1000 && given.length === expected.length && timingSafeEqual(given, expected);
+  if (!valid) return res.status(403).json({ error: 'This document link is invalid or has expired' });
+  res.setHeader('Cache-Control', 'private, no-store');
+  return next();
 };
