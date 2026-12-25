@@ -17,8 +17,8 @@ import * as Content from './catalogContent.js';
 
 const TTL = 5 * 60_000;
 const SEED_VERSION = 1;
-const OLD_PHONE = /7380027102|73800\s*27102/;
-const NEW_PHONE = '7380027100';
+const OLD_PHONE = /7380027100|73800\s*27100/;
+const NEW_PHONE = '7380027102';
 /** First part of addresses that already belong to fixed pages of the website. */
 const RESERVED = new Set(
   'about admin agent api assets b2b blog book bus-rental bus-rental-guides bus-types bus-types-for-hire contact corporate customer forgot-password guides images industries locations login policies routes service-city services signup sitemap sitemaps vendor videos rental'.split(' '),
@@ -124,7 +124,7 @@ const pickVehicle = (v) => ({
   id: String(v._id), slug: v.slug, name: v.name, category: v.category, seatsMin: v.seatsMin, seatsMax: v.seatsMax, seats: Content.seatsLabel(v),
   description: v.description, imageUrl: v.imageUrl, rentalCategorySlugs: v.rentalCategorySlugs || [],
   // The per km rate is private to the admin. Customers only learn whether an online fare exists.
-  onlineFare: v.perKm > 0,
+  onlineFare: false,
 });
 const pickCity = (c) => ({ slug: c.slug, name: c.name, stateName: c.stateName, region: c.region, featured: c.featured, imageUrl: c.image?.url || '' });
 

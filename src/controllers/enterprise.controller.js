@@ -34,17 +34,10 @@ export const routeDistance = asyncHandler(async (req, res) =>
   res.json(await Maps.routeDistance({ origin: req.body.origin || req.query.origin, destination: req.body.destination || req.query.destination })),
 );
 
-export const estimateFare = asyncHandler(async (req, res) =>
-  res.json(
-    await Maps.estimateFare({
-      origin: req.body.origin,
-      destination: req.body.destination,
-      busType: req.body.busType,
-      days: req.body.days,
-      passengers: req.body.passengers,
-    }),
-  ),
-);
+export const estimateFare = asyncHandler(async (_req, res) => {
+  // Public fare estimates are disabled — customers request a quote instead.
+  res.status(409).json({ message: 'Online fare estimates are paused. Please send a booking request.' });
+});
 
 export const auditLogs = asyncHandler(async (req, res) => res.json(await Audit.listAuditLogs(req.query)));
 
