@@ -114,6 +114,12 @@ export const offerBodySchema = z.object({
   query: z.object({}).optional(),
 });
 
+export const offerUpdateSchema = z.object({
+  body: offerBodySchema.shape.body.partial(),
+  params: z.object({ id: z.string().min(8) }),
+  query: z.object({}).optional(),
+});
+
 export const payoutProcessSchema = z.object({
   body: z.object({
     action: z.enum(['approve', 'reject', 'partial', 'paid', 'approved', 'rejected']).optional(),

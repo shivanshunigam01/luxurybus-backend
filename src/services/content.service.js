@@ -52,9 +52,10 @@ const ensureUniqueSlug = async (Model, slug, excludeId) => {
   }
 };
 
-const applyPublishState = (payload) => {
+const applyPublishState = (payload, alreadyPublishedAt = null) => {
   const data = { ...payload };
-  if (data.status === 'published' && !data.publishedAt) {
+  // Editing a live page must not move its publish date.
+  if (data.status === 'published' && !data.publishedAt && !alreadyPublishedAt) {
     data.publishedAt = new Date();
   }
   if (data.status === 'scheduled' && data.scheduledAt) {
@@ -238,7 +239,7 @@ export const updateServicePage = async (id, payload, file) => {
   cacheDelPrefix('catalog:');
   const row = await ServicePage.findById(id);
   if (!row) throw new ApiError(404, 'Service page not found');
-  const data = applyPublishState(parseServiceBody(payload));
+  const data = applyPublishState(parseServiceBody(payload), row.publishedAt);
   if (data.slug || data.title) {
     data.slug = await ensureUniqueSlug(ServicePage, data.slug || data.title || row.title, id);
   }
@@ -329,7 +330,7 @@ export const deleteBlogTag = async (id) => {
   return { ok: true };
 };
 
-const parseBlogBody = (body = {}) => {
+const parseBlogBody = (body = {}, alreadyPublishedAt = null) => {
   const data = { ...body };
   ['categoryIds', 'tagIds', 'relatedPostIds', 'keywords', 'gallery'].forEach((k) => {
     if (data[k] != null) data[k] = normalizeArray(data[k]);
@@ -340,7 +341,7 @@ const parseBlogBody = (body = {}) => {
   if (data.author && typeof data.author === 'string') data.author = parseMaybeJson(data.author, {});
   if (data.featured != null) data.featured = data.featured === true || data.featured === 'true';
   if (data.content && !data.readTimeMinutes) data.readTimeMinutes = estimateReadTime(data.content);
-  return applyPublishState(data);
+  return applyPublishState(data, alreadyPublishedAt);
 };
 
 const publishScheduled = async () => {
@@ -432,7 +433,7 @@ export const createBlogPost = async (payload, file) => {
 export const updateBlogPost = async (id, payload, file) => {
   const row = await BlogPost.findById(id);
   if (!row) throw new ApiError(404, 'Blog post not found');
-  const data = parseBlogBody(payload);
+  const data = parseBlogBody(payload, row.publishedAt);
   if (data.slug || data.title) {
     data.slug = await ensureUniqueSlug(BlogPost, data.slug || data.title || row.title, id);
   }

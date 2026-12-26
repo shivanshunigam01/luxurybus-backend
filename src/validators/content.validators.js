@@ -50,7 +50,7 @@ const idArray = jsonish(z.array(z.string()).optional());
 
 export const vehicleTypeBodySchema = z.object({
   body: z.object({
-    slug: z.string().min(1).optional(),
+    slug: z.string().optional(),
     name: z.string().min(1),
     category: z.enum(VEHICLE_CATEGORIES).optional(),
     seatsMin: z.coerce.number().optional(),
@@ -79,7 +79,7 @@ export const vehicleTypeUpdateSchema = z.object({
 export const servicePageBodySchema = z.object({
   body: z.object({
     title: z.string().min(1),
-    slug: z.string().min(1).optional(),
+    slug: z.string().optional(),
     category: z.enum(['service', 'corporate', 'industry']),
     shortDescription: z.string().optional(),
     description: z.string().optional(),

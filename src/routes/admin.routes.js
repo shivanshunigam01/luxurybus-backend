@@ -23,6 +23,7 @@ import {
   companyStatusSchema,
   contractBodySchema,
   offerBodySchema,
+  offerUpdateSchema,
   payoutProcessSchema,
 } from '../validators/b2b.validators.js';
 import {
@@ -94,7 +95,7 @@ router.get('/b2b/reports', B2BController.adminReport);
 
 router.get('/offers', OfferController.adminList);
 router.post('/offers', upload.single('banner'), validate(offerBodySchema), OfferController.adminCreate);
-router.patch('/offers/:id', upload.single('banner'), OfferController.adminUpdate);
+router.patch('/offers/:id', upload.single('banner'), validate(offerUpdateSchema), OfferController.adminUpdate);
 router.delete('/offers/:id', validate(idParamSchema), OfferController.adminDelete);
 
 router.get('/payouts', PayoutController.adminList);

@@ -23,11 +23,11 @@ export const roadKm = (a, b) => {
   return Math.max(1, Math.round(straight * ROAD_FACTOR + hillStretch * 0.75));
 };
 
-/** All published cities, small enough to keep in memory for search and distance work. */
+/** All live cities (also those kept off Google), small enough to keep in memory for search and distance work. */
 export const cityIndex = () =>
   cached('catalog:city-index', 5 * 60_000, async () => {
-    const rows = await SeoLocation.find({ type: 'city', status: 'published' })
-      .select('slug name stateName region featured lat lng airport railwayStation localAreas image.url')
+    const rows = await SeoLocation.find({ type: 'city', status: { $in: ['published', 'noindex'] } })
+      .select('slug name stateName region featured status lat lng airport railwayStation localAreas image.url')
       .sort({ name: 1 })
       .lean();
     return rows.filter((c) => !CITY_ALIASES[c.slug]);

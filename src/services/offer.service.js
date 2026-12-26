@@ -123,8 +123,10 @@ export const adminListOffers = async () => {
 };
 
 export const adminCreateOffer = async (body, fileMeta = null) => {
-  const slug = body.slug || slugify(body.title);
-  if (await Offer.findOne({ slug })) throw new ApiError(409, 'Slug already exists');
+  // Offers are often repeated under the same title, so the address gets a number instead of being refused.
+  const base = slugify(body.slug || body.title) || 'offer';
+  let slug = base;
+  for (let i = 2; await Offer.exists({ slug }); i += 1) slug = `${base}-${i}`;
   const offer = await Offer.create({
     title: body.title,
     slug,

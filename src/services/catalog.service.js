@@ -307,7 +307,13 @@ const assertSlugFree = async (slug, { categoryId = null, cityId = null } = {}) =
     RentalCategory.exists({ slug, _id: { $ne: categoryId } }),
     SeoLocation.exists({ slug, _id: { $ne: cityId } }),
   ]);
-  if (cat || city || CITY_ALIASES[slug] || RESERVED.has(slug)) throw new ApiError(409, `The web address "/${slug}" is already used by another page`);
+  if (city && !categoryId) {
+    const same = await SeoLocation.findById(city._id).select('name stateName type').lean();
+    // The form uses existingCityId to offer updating that city instead of losing what was typed.
+    if (same?.type === 'city') throw new ApiError(409, `${same.name} (${same.stateName || 'no state'}) is already in your city list`, { existingCityId: String(same._id), existingCityName: same.name });
+  }
+  if (CITY_ALIASES[slug]) throw new ApiError(409, `This city is already in your list under the name "${CITY_ALIASES[slug]}"`);
+  if (cat || city || RESERVED.has(slug)) throw new ApiError(409, `The web address "/${slug}" is already used by another page`);
 };
 
 export const adminCategories = async () => {
@@ -420,7 +426,7 @@ export const sitemapIndex = async () => {
 export const sitemapFile = (name) =>
   cached(`catalog:sitemap:${name}`, 30 * 60_000, async () => {
     const [categories, vehicles, industries] = await Promise.all([listCategories(), listVehicles(), listIndustries()]);
-    const cities = await cityIndex();
+    const cities = (await cityIndex()).filter((c) => c.status !== 'noindex');
     const featured = cities.filter((c) => c.featured);
     if (name === 'cities') return urlset(cities.map((c) => `/${c.slug}`));
     if (name === 'industries') return urlset(featured.flatMap((c) => industries.map((i) => `/${c.slug}/${i.slug}`)));
@@ -448,7 +454,7 @@ export const sitemapFile = (name) =>
 /** Pages worth building as ready HTML at deploy time. */
 export const prerenderPaths = async () => {
   const categories = await listCategories();
-  const featured = (await cityIndex()).filter((c) => c.featured);
+  const featured = (await cityIndex()).filter((c) => c.featured && c.status !== 'noindex');
   const main = categories.filter((c) => c.featured && ['bus', 'car'].includes(c.group));
   return [
     ...categories.map((c) => `/${c.slug}`),
