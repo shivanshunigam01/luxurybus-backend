@@ -10,8 +10,17 @@ import { instantBookSchema, instantQuoteSchema, payTokenSchema, payVerifySchema 
 import { validate } from '../middleware/validate.js';
 import { couponValidateSchema } from '../validators/b2b.validators.js';
 import { z } from 'zod';
+import * as Packages from '../controllers/package.controller.js';
+import { packageEnquirySchema } from '../validators/package.validators.js';
+import { publicContact } from '../services/admin.service.js';
+import { asyncHandler } from '../utils/asyncHandler.js';
 
 const router = Router();
+
+router.get('/site-contact', asyncHandler(async (_req, res) => res.json(await publicContact())));
+router.get('/packages', Packages.publicList);
+router.get('/packages/:slug', Packages.publicBySlug);
+router.post('/packages/:slug/enquire', bookingLimiter, optionalAuth, validate(packageEnquirySchema), Packages.enquire);
 
 router.get('/catalog', Catalog.catalog);
 router.get('/catalog/cities', Catalog.cities);

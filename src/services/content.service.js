@@ -416,6 +416,7 @@ export const getBlogPostBySlug = async (slug) => {
 };
 
 export const createBlogPost = async (payload, file) => {
+  cacheDelPrefix('catalog:sitemap:');
   const data = parseBlogBody(payload);
   data.slug = await ensureUniqueSlug(BlogPost, data.slug || data.title);
   if (!data.canonicalPath) data.canonicalPath = `/blog/${data.slug}`;
@@ -431,6 +432,7 @@ export const createBlogPost = async (payload, file) => {
 };
 
 export const updateBlogPost = async (id, payload, file) => {
+  cacheDelPrefix('catalog:sitemap:');
   const row = await BlogPost.findById(id);
   if (!row) throw new ApiError(404, 'Blog post not found');
   const data = parseBlogBody(payload, row.publishedAt);
@@ -457,6 +459,7 @@ export const updateBlogPost = async (id, payload, file) => {
 };
 
 export const deleteBlogPost = async (id) => {
+  cacheDelPrefix('catalog:sitemap:');
   const row = await BlogPost.findById(id);
   if (!row) throw new ApiError(404, 'Blog post not found');
   if (row.featuredImage?.publicId) {

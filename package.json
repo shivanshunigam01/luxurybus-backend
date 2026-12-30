@@ -13,6 +13,7 @@
     "seed:b2b": "node scripts/seedB2BDemo.js",
     "seed:seo": "node scripts/seedSeoPlatform.js",
     "seo:generate": "node scripts/seedSeoPlatform.js",
+    "blogs:add": "node scripts/addBlogs.js",
     "backup:db": "node scripts/backupMongo.js"
   },
   "dependencies": {

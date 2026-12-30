@@ -16,6 +16,7 @@ import adminRoutes from './routes/admin.routes.js';
 import paymentRoutes from './routes/payment.routes.js';
 import publicRoutes from './routes/public.routes.js';
 import b2bRoutes from './routes/b2b.routes.js';
+import crmRoutes from './routes/crm.routes.js';
 import enterpriseRoutes, { vendorEnterpriseRouter, adminEnterpriseExtras } from './routes/enterprise.routes.js';
 
 const app = express();
@@ -70,6 +71,7 @@ app.use('/api/vendor', vendorEnterpriseRouter);
 app.use('/api/b2b', b2bRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/admin', adminEnterpriseExtras);
+app.use('/api/crm', crmRoutes);
 app.use('/api/enterprise', enterpriseRoutes);
 app.use('/api/public', publicRoutes);
 app.use('/api/payments', paymentLimiter, paymentRoutes);

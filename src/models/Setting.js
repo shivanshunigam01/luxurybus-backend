@@ -6,6 +6,8 @@ const schema = new mongoose.Schema(
     about: { type: String, default: '' },
     operatingLocations: { type: String, default: '' },
     contactPhone: { type: String, default: '' },
+    /** Digits with country code, as wa.me needs them. Empty means the website keeps its built-in number. */
+    whatsappNumber: { type: String, default: '' },
     contactEmail: { type: String, default: '' },
     gstNumber: { type: String, default: '' },
     gstEnabled: { type: Boolean, default: true },

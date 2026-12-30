@@ -42,6 +42,8 @@ import {
 } from '../validators/content.validators.js';
 import * as Catalog from '../controllers/catalog.controller.js';
 import { categoryCreateSchema, categoryUpdateSchema, cityCreateSchema, cityImportSchema, cityUpdateSchema } from '../validators/catalog.validators.js';
+import * as Packages from '../controllers/package.controller.js';
+import { packageCreateSchema, packageUpdateSchema } from '../validators/package.validators.js';
 import * as SeoController from '../controllers/seo.controller.js';
 
 const router = Router();
@@ -157,6 +159,12 @@ router.get('/blogs', ContentController.adminListBlogPosts);
 router.post('/blogs', upload.single('featuredImage'), validate(blogPostBodySchema), ContentController.adminCreateBlogPost);
 router.patch('/blogs/:id', upload.single('featuredImage'), validate(blogPostUpdateSchema), ContentController.adminUpdateBlogPost);
 router.delete('/blogs/:id', validate(idParamSchema), ContentController.adminDeleteBlogPost);
+
+const packagePhotos = upload.fields([{ name: 'cover', maxCount: 1 }, { name: 'gallery', maxCount: 12 }]);
+router.get('/packages', Packages.adminList);
+router.post('/packages', packagePhotos, validate(packageCreateSchema), Packages.adminCreate);
+router.patch('/packages/:id', packagePhotos, validate(packageUpdateSchema), Packages.adminUpdate);
+router.delete('/packages/:id', validate(idParamSchema), Packages.adminDelete);
 
 router.get('/faqs', ContentController.adminListFaqs);
 router.post('/faqs', validate(siteFaqBodySchema), ContentController.adminCreateFaq);

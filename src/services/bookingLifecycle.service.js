@@ -123,7 +123,7 @@ export const notifyBookingConfirmed = async (booking) => {
       recipientType: 'vendor',
     });
   }
-  if (booking.source === 'instant' && !booking.vendorId && booking.amountPaid > 0) {
+  if (booking.source !== 'quote' && !booking.vendorId && booking.amountPaid > 0) {
     await sendEmail({
       to: env.BOOKING_ALERT_EMAIL || 'kartartravelsltd@gmail.com',
       subject: `Paid booking ${ref}: assign an operator`,

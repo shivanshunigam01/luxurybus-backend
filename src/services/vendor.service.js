@@ -32,31 +32,23 @@ const logQuoteEmail = (recipientId, subject, body, status) =>
     message: subject,
   });
 
-/** Cities a vendor serves. A vendor with no city sees every request. */
-export const vendorCityTokens = (vendor) =>
-  [vendor.city, ...String(vendor.operatingCities || '').split(/[,|/]/)].map((s) => String(s || '').trim()).filter(Boolean);
-
-/** Open leads for this vendor (city match + not rejected + no accepted quote yet). */
+/** Every approved vendor sees every open request, whatever city they work from. */
 export const getVendorLeads = async (vendorId) => {
   const vendor = await getVendorOrThrow(vendorId);
   const vid = new mongoose.Types.ObjectId(String(vendorId));
-  const cityTokens = vendorCityTokens(vendor);
-
-  const pickupClauses =
-    cityTokens.length > 0
-      ? cityTokens.map((token) => ({
-          pickup: new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'),
-        }))
-      : [{ pickup: /.*/ }];
+  if (vendor.status !== 'active') {
+    return { leads: [], notice: 'Your vendor account is waiting for approval. Booking requests appear here once it is approved.' };
+  }
 
   const leads = await Lead.find({
+    // Packages are sold at our own price, so operators are not asked to quote for them.
+    source: { $ne: 'package' },
     acceptedQuoteId: null,
     directBookingId: null,
     rejectedByVendorIds: { $nin: [vid] },
-    $or: pickupClauses,
   })
     .sort({ createdAt: -1 })
-    .limit(100)
+    .limit(500)
     .lean();
   const leadIds = leads.map((l) => l._id);
   const myQuotes = await Quote.find({ vendorId, leadId: { $in: leadIds } }).select('leadId status').lean();
@@ -120,6 +112,7 @@ export const createQuote = async (payload, vendorId) => {
   }
   const lead = await Lead.findById(payload.leadId);
   if (!lead) throw new ApiError(404, 'Lead not found');
+  if (lead.source === 'package') throw new ApiError(409, 'This request is for a fixed price package');
   if (lead.acceptedQuoteId || lead.directBookingId) throw new ApiError(409, 'The customer has already accepted a quote for this trip');
   if (await Quote.findOne({ leadId: payload.leadId, vendorId })) throw new ApiError(409, 'Quote already submitted for this lead');
   const vendor = vendorRecord.toObject ? vendorRecord.toObject() : vendorRecord;

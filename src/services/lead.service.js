@@ -7,7 +7,6 @@ import { sendEmail } from '../integrations/mailer.js';
 import { env } from '../config/env.js';
 import { completeAddress } from './geo.service.js';
 import { notifyAdmins, notifyVendors } from './notify.service.js';
-import { vendorCityTokens } from './vendor.service.js';
 
 const summarizeLead = (lead, payload) =>
   [
@@ -85,11 +84,7 @@ export const createLead = async (body, authUser = null) => {
       phone: payload.guestPhone,
     });
   }
-  const pickup = String(payload.pickup).toLowerCase();
-  const vendors = (await Vendor.find({ status: 'active' }).select('_id city operatingCities').lean()).filter((vendor) => {
-    const cities = vendorCityTokens(vendor);
-    return !cities.length || cities.some((city) => pickup.includes(city.toLowerCase()));
-  });
+  const vendors = await Vendor.find({ status: 'active' }).select('_id').lean();
   const notice = { title: 'New trip request', body: `${payload.pickup} → ${payload.drop}, ${payload.journeyDate}, ${payload.passengers} passengers`, type: 'lead' };
   await Promise.all([notifyVendors(vendors.map((v) => v._id), { ...notice, href: '/vendor/leads' }), notifyAdmins({ ...notice, href: '/admin/leads' })]).catch(() => {});
 

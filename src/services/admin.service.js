@@ -12,6 +12,7 @@ import { Invoice } from '../models/Invoice.js';
 import { ApiError } from '../utils/ApiError.js';
 import { escapeRegex } from '../utils/escapeRegex.js';
 import { formatInr, displayStatusFromRaw } from '../utils/formatters.js';
+import { normalizeWhatsapp } from '../utils/phone.js';
 
 const vendorCommissionAmount = (subtotal, pct) => (Number(subtotal) * Number(pct || 10)) / 100;
 const vendorNetAfterCommission = (subtotal, pct) => Number(subtotal) - vendorCommissionAmount(subtotal, pct);
@@ -214,7 +215,7 @@ export const getBookingDetail = async (id) => {
 
 /** Direct online bookings arrive without an operator; the admin gives the trip to one here. */
 const assignOperator = async (booking, vendorId, adminUserId) => {
-  if (booking.source !== 'instant') throw new ApiError(400, 'This booking came from an operator quote, so its operator cannot be changed');
+  if (booking.source === 'quote') throw new ApiError(400, 'This booking came from an operator quote, so its operator cannot be changed');
   if (['completed', 'cancelled'].includes(booking.rawStatus)) throw new ApiError(400, 'This booking is already closed');
   const vendor = await Vendor.findById(vendorId).populate('userId', 'email');
   if (!vendor || vendor.status !== 'active') throw new ApiError(400, 'Choose an active operator');
@@ -463,6 +464,7 @@ const mapSettingToDto = (s) => ({
   about: s.about || '',
   operatingLocations: s.operatingLocations || '',
   contactPhone: s.contactPhone || '',
+  whatsappNumber: s.whatsappNumber || '',
   contactEmail: s.contactEmail || '',
   gstNumber: s.gstNumber || '',
   gstEnabled: s.gstEnabled !== false,
@@ -481,6 +483,12 @@ export const getSettings = async () => {
   return mapSettingToDto(settings);
 };
 
+/** Contact details the public website reads on every visit, so admin changes show without a new deploy. */
+export const publicContact = async () => {
+  const s = await Setting.findOne().sort({ createdAt: -1 }).select('whatsappNumber').lean();
+  return { whatsappNumber: s?.whatsappNumber || '' };
+};
+
 export const updateSettings = async (payload) => {
   let settings = await Setting.findOne().sort({ createdAt: -1 });
   if (!settings) settings = new Setting({});
@@ -497,6 +505,7 @@ export const updateSettings = async (payload) => {
   if (p.operatingLocations != null) settings.operatingLocations = p.operatingLocations;
   if (p.about != null) settings.about = p.about;
   if (p.contactPhone != null) settings.contactPhone = p.contactPhone;
+  if (p.whatsappNumber != null) settings.whatsappNumber = normalizeWhatsapp(p.whatsappNumber);
   if (p.contactEmail != null) settings.contactEmail = p.contactEmail;
   if (p.gstNumber != null) settings.gstNumber = p.gstNumber;
   if (p.gstEnabled != null) settings.gstEnabled = p.gstEnabled;

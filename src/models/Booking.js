@@ -18,7 +18,7 @@ const schema = new mongoose.Schema({
   companyId: { type: mongoose.Schema.Types.ObjectId, ref: 'B2BCompany', default: null, index: true },
   assignedBusId: { type: mongoose.Schema.Types.ObjectId, ref: 'Bus', default: null },
   driver: { type: driverSchema, default: () => ({}) },
-  source: { type: String, enum: ['quote', 'instant'], default: 'quote' },
+  source: { type: String, enum: ['quote', 'instant', 'crm'], default: 'quote' },
   vehicleSlug: { type: String, default: '' },
   fareDetails: { type: mongoose.Schema.Types.Mixed, default: null },
   searchText: { type: String, default: '', index: true },

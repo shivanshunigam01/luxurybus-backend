@@ -21,7 +21,7 @@ const OLD_PHONE = /7380027100|73800\s*27100/;
 const NEW_PHONE = '7380027102';
 /** First part of addresses that already belong to fixed pages of the website. */
 const RESERVED = new Set(
-  'about admin agent api assets b2b blog book bus-rental bus-rental-guides bus-types bus-types-for-hire contact corporate customer forgot-password guides images industries locations login policies routes service-city services signup sitemap sitemaps vendor videos rental'.split(' '),
+  'about admin agent crm staff itinerary-packages api assets b2b blog book bus-rental bus-rental-guides bus-types bus-types-for-hire contact corporate customer forgot-password guides images industries locations login policies routes service-city services signup sitemap sitemaps vendor videos rental'.split(' '),
 );
 const CAR_GROUPS = ['car', 'car-service'];
 
@@ -411,8 +411,8 @@ export const importCities = async (rows) => {
 const SITE = 'https://www.luxurybusrental.in';
 const xmlHead = '<?xml version="1.0" encoding="UTF-8"?>\n';
 const urlset = (paths) =>
-  `${xmlHead}<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${[...new Set(paths)]
-    .map((p) => `<url><loc>${SITE}${p}</loc></url>`)
+  `${xmlHead}<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${[...new Map(paths.map((p) => (typeof p === 'string' ? [p, null] : [p.path, p.lastmod])))]
+    .map(([p, lastmod]) => `<url><loc>${SITE}${p}</loc>${lastmod ? `<lastmod>${new Date(lastmod).toISOString().slice(0, 10)}</lastmod>` : ''}</url>`)
     .join('\n')}\n</urlset>\n`;
 
 export const sitemapIndex = async () => {
@@ -434,7 +434,7 @@ export const sitemapFile = (name) =>
       const { expandSitemapUrls } = await import('./seo.service.js');
       const { urls } = await expandSitemapUrls();
       return urlset([
-        ...urls.map((u) => u.path).filter((p) => !/-bus-rental$/.test(p) || categories.some((c) => `/${c.slug}` === p)),
+        ...urls.filter(({ path: p }) => p !== '/kavaratti' && (!/-bus-rental$/.test(p) || categories.some((c) => `/${c.slug}` === p))),
         '/locations',
         ...categories.map((c) => `/${c.slug}`),
       ]);
@@ -455,8 +455,12 @@ export const sitemapFile = (name) =>
 export const prerenderPaths = async () => {
   const categories = await listCategories();
   const featured = (await cityIndex()).filter((c) => c.featured && c.status !== 'noindex');
+  // Articles, services and packages written in the admin panel get ready HTML too, not only the ones known in the website code.
+  const { expandSitemapUrls } = await import('./seo.service.js');
+  const written = (await expandSitemapUrls()).urls.map((u) => u.path).filter((p) => /^\/(blog|services|corporate|industries|itinerary-packages)\//.test(p));
   const main = categories.filter((c) => c.featured && ['bus', 'car'].includes(c.group));
   return [
+    ...written,
     ...categories.map((c) => `/${c.slug}`),
     ...featured.map((c) => `/${c.slug}`),
     ...main.flatMap((c) => featured.slice(0, 25).map((city) => `/${c.slug}/${city.slug}`)),

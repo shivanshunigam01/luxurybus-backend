@@ -6,6 +6,7 @@ import { ProgrammaticSeoPage } from '../models/ProgrammaticSeoPage.js';
 import { ServicePage } from '../models/ServicePage.js';
 import { BlogPost } from '../models/BlogPost.js';
 import { ContentPage } from '../models/ContentPage.js';
+import { ItineraryPackage } from '../models/ItineraryPackage.js';
 import { VehicleType } from '../models/VehicleType.js';
 import { ApiError } from '../utils/ApiError.js';
 import { applyTokens, countWords, hashContent } from '../utils/contentTokens.js';
@@ -385,15 +386,16 @@ export const renderProgrammaticFromIntent = (intent, location) => {
 export const expandSitemapUrls = async () => {
   const site = await getSiteSettings();
   const urls = [];
-  const push = (path, changefreq, priority) => {
+  const push = (path, changefreq, priority, lastmod = null) => {
     urls.push({
       path,
+      lastmod,
       changefreq: changefreq || site.defaultChangefreq,
       priority: priority ?? site.defaultPriority,
     });
   };
 
-  ['/', '/book', '/about', '/contact', '/blog', '/services', '/corporate', '/industries', '/bus-types-for-hire', '/bus-rental', '/bus-rental-guides'].forEach(
+  ['/', '/book', '/about', '/contact', '/blog', '/services', '/corporate', '/industries', '/bus-types-for-hire', '/bus-rental-guides', '/itinerary-packages'].forEach(
     (p) => push(p, 'weekly', p === '/' ? 1 : 0.8),
   );
 
@@ -408,24 +410,27 @@ export const expandSitemapUrls = async () => {
     push(path, m?.changefreq, m?.priority ?? 0.8);
   });
 
-  const services = await ServicePage.find({ status: 'published' }).select('slug category canonicalPath robots').lean();
+  const services = await ServicePage.find({ status: 'published' }).select('slug category canonicalPath robots updatedAt').lean();
   services.forEach((p) => {
     if (String(p.robots || '').includes('noindex')) return;
     const hub = p.category === 'corporate' ? 'corporate' : p.category === 'industry' ? 'industries' : 'services';
     const path = p.canonicalPath || `/${hub}/${p.slug}`;
     const m = metaMap.get(path);
     if (m?.indexStatus === 'noindex' || m?.indexStatus === 'blocked') return;
-    push(path, m?.changefreq, m?.priority ?? 0.75);
+    push(path, m?.changefreq, m?.priority ?? 0.75, p.updatedAt);
   });
 
-  const blogs = await BlogPost.find({ status: 'published' }).select('slug canonicalPath robots').lean();
+  const blogs = await BlogPost.find({ status: 'published' }).select('slug canonicalPath robots updatedAt').lean();
   blogs.forEach((b) => {
     if (String(b.robots || '').includes('noindex')) return;
     const path = b.canonicalPath || `/blog/${b.slug}`;
     const m = metaMap.get(path);
     if (m?.indexStatus === 'noindex' || m?.indexStatus === 'blocked') return;
-    push(path, 'monthly', 0.6);
+    push(path, 'monthly', 0.6, b.updatedAt);
   });
+
+  const packages = await ItineraryPackage.find({ status: 'published' }).select('slug updatedAt').lean();
+  packages.forEach((p) => push(`/itinerary-packages/${p.slug}`, 'weekly', 0.8, p.updatedAt));
 
   const prog = await ProgrammaticSeoPage.find({ status: 'published' }).select('canonicalPath').lean();
   prog.forEach((p) => {
@@ -436,28 +441,7 @@ export const expandSitemapUrls = async () => {
     push(p.canonicalPath, m?.changefreq, m?.priority ?? 0.55);
   });
 
-  // Map vehicle types only to known national landing patterns that exist as /{slug}
-  // Do NOT emit soft-404 `/{vehicleType.slug}-rental` URLs (e.g. /volvo-buses-rental).
-  const knownBusTypePages = new Set([
-    'mini-bus-rental',
-    'tempo-traveller-rental',
-    'luxury-bus-rental',
-    'large-coach-rental',
-    'volvo-bus-rental',
-    'mercedes-coach-rental',
-    'bharatbenz-bus-rental',
-    'bus-with-washroom-rental',
-    'toyota-minibus-rental',
-    'isuzu-bus-rental',
-    'mitsubishi-bus-rental',
-    'motorhome-rental',
-    'urbania-rental',
-    'innova-crysta-rental',
-    'employee-shuttle-rental',
-    'sedan-rental',
-    'suv-rental',
-  ]);
-  knownBusTypePages.forEach((slug) => push(`/${slug}`, 'weekly', 0.7));
+  // Vehicle category pages are added by the catalog sitemap. Old addresses that redirect must not be listed here.
 
   // ContentPage paths like /airports/, /lp/ often have no frontend route — skip to avoid soft 404s
   // (re-enable when matching public routes exist)
