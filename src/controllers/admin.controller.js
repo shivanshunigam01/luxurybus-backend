@@ -11,7 +11,7 @@ export const updateBooking = asyncHandler(async (req, res) =>
 export const payoutOverride = asyncHandler(async (req, res) =>
   res.json(await AdminService.payoutOverride(req.validated.params.id, req.validated.body)),
 );
-export const getVendors = asyncHandler(async (_req, res) => res.json(await AdminService.listVendors()));
+export const getVendors = asyncHandler(async (req, res) => res.json(await AdminService.listVendors(req.query)));
 export const getVendorDetail = asyncHandler(async (req, res) =>
   res.json(await AdminService.getVendorDetail(req.params.id)),
 );
@@ -44,11 +44,11 @@ export const vendorRemark = asyncHandler(async (req, res) => {
   res.json(await Portal.adminAddRemark(req.params.id, req.body.text || req.body.remark, req.user));
 });
 
-export const getUsers = asyncHandler(async (_req, res) => res.json(await AdminService.listUsers()));
+export const getUsers = asyncHandler(async (req, res) => res.json(await AdminService.listUsers(req.query)));
 export const updateUser = asyncHandler(async (req, res) =>
   res.json(await AdminService.updateUser(req.validated.params.id, req.validated.body)),
 );
-export const getPayments = asyncHandler(async (_req, res) => res.json(await AdminService.listPayments()));
+export const getPayments = asyncHandler(async (req, res) => res.json(await AdminService.listPayments(req.query)));
 export const refundPayment = asyncHandler(async (req, res) => res.json(await AdminService.refundPayment(req.params.id, req.validated.body, req.user.sub)));
 export const getCms = asyncHandler(async (_req, res) => res.json(await AdminService.listCms()));
 export const createCms = asyncHandler(async (req, res) => res.status(201).json(await AdminService.createCms(req.body)));
@@ -56,7 +56,7 @@ export const updateCms = asyncHandler(async (req, res) => res.json(await AdminSe
 export const deleteCms = asyncHandler(async (req, res) => res.json(await AdminService.deleteCms(req.params.id)));
 export const getSettings = asyncHandler(async (_req, res) => res.json(await AdminService.getSettings()));
 export const updateSettings = asyncHandler(async (req, res) => res.json(await AdminService.updateSettings(req.body)));
-export const getNotificationLogs = asyncHandler(async (_req, res) => res.json(await AdminService.listNotificationLogs()));
+export const getNotificationLogs = asyncHandler(async (req, res) => res.json(await AdminService.listNotificationLogs(req.query)));
 export const sendNotification = asyncHandler(async (req, res) => res.status(201).json(await AdminService.sendNotification(req.body)));
 export const getLeads = asyncHandler(async (req, res) => res.json(await AdminService.listLeads(req.query)));
-export const getQuotes = asyncHandler(async (_req, res) => res.json(await AdminService.listQuotes()));
+export const getQuotes = asyncHandler(async (req, res) => res.json(await AdminService.listQuotes(req.query)));

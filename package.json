@@ -14,6 +14,8 @@
     "seed:seo": "node scripts/seedSeoPlatform.js",
     "seo:generate": "node scripts/seedSeoPlatform.js",
     "blogs:add": "node scripts/addBlogs.js",
+    "blogs:images": "node scripts/addBlogImages.js",
+    "packages:add": "node scripts/addPackages.js",
     "backup:db": "node scripts/backupMongo.js"
   },
   "dependencies": {

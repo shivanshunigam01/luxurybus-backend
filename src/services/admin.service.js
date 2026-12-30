@@ -13,6 +13,42 @@ import { ApiError } from '../utils/ApiError.js';
 import { escapeRegex } from '../utils/escapeRegex.js';
 import { formatInr, displayStatusFromRaw } from '../utils/formatters.js';
 import { normalizeWhatsapp } from '../utils/phone.js';
+import { optionalPage, pageInfo, parsePagination } from '../utils/pagination.js';
+
+const searchFor = (q) => new RegExp(escapeRegex(String(q).trim()), 'i');
+
+/** Finds bookings by customer, phone, email, place, vehicle, operator or the short booking number shown in admin. */
+const bookingSearch = async (q) => {
+  const rx = searchFor(q);
+  const term = String(q).trim().replace(/^(LBR|PAY)-/i, '');
+  const [leads, users, vendors] = await Promise.all([
+    Lead.distinct('_id', { $or: ['guestName', 'guestPhone', 'guestEmail', 'pickup', 'drop', 'busType'].map((k) => ({ [k]: rx })) }),
+    User.distinct('_id', { $or: ['name', 'email', 'phone'].map((k) => ({ [k]: rx })) }),
+    Vendor.distinct('_id', { companyName: rx }),
+  ]);
+  return [
+    { searchText: rx },
+    { leadId: { $in: leads } },
+    { customerId: { $in: users } },
+    { vendorId: { $in: vendors } },
+    ...(/^[a-f0-9]{6,24}$/i.test(term)
+      ? [{ $expr: { $regexMatch: { input: { $toString: '$_id' }, regex: `${term.toLowerCase()}$` } } }]
+      : []),
+  ];
+};
+
+/** A plain date from the filter means that whole day in India. */
+const dayRange = (from, to) => ({
+  ...(from ? { $gte: new Date(/^\d{4}-\d{2}-\d{2}$/.test(from) ? `${from}T00:00:00+05:30` : from) } : {}),
+  ...(to ? { $lte: new Date(/^\d{4}-\d{2}-\d{2}$/.test(to) ? `${to}T23:59:59.999+05:30` : to) } : {}),
+});
+
+const PAID_IN_FULL = { $gte: ['$amountPaid', { $subtract: ['$totalWithGst', 0.01] }] };
+const PAYMENT_FILTER = {
+  unpaid: { $expr: { $and: [{ $lte: ['$amountPaid', 0] }, { $not: [PAID_IN_FULL] }] } },
+  partial: { $expr: { $and: [{ $gt: ['$amountPaid', 0] }, { $not: [PAID_IN_FULL] }] } },
+  paid: { $expr: PAID_IN_FULL },
+};
 
 const vendorCommissionAmount = (subtotal, pct) => (Number(subtotal) * Number(pct || 10)) / 100;
 const vendorNetAfterCommission = (subtotal, pct) => Number(subtotal) - vendorCommissionAmount(subtotal, pct);
@@ -28,19 +64,20 @@ const paymentLabel = (b) => {
 export const getStats = async () => {
   const settings = await Setting.findOne().sort({ createdAt: -1 }).lean();
   const commissionPct = settings?.vendorCommissionPercentage ?? 10;
-  const [totalUsers, vendors, bookings, buses] = await Promise.all([
+  const [totalUsers, activeVendors, sums, buses, totalRequests] = await Promise.all([
     User.countDocuments({ role: 'customer' }),
-    Vendor.countDocuments(),
-    Booking.find().lean(),
+    Vendor.countDocuments({ status: 'active' }),
+    Booking.aggregate([{ $group: { _id: null, n: { $sum: 1 }, total: { $sum: '$totalWithGst' }, subtotal: { $sum: '$subtotal' } } }]),
     Bus.countDocuments(),
+    Lead.countDocuments(),
   ]);
-  const activeVendors = await Vendor.countDocuments({ status: 'active' });
-  const revenue = bookings.reduce((s, b) => s + Number(b.totalWithGst || 0), 0);
-  const commission = bookings.reduce((s, b) => s + vendorCommissionAmount(b.subtotal, commissionPct), 0);
+  const { n: totalBookings = 0, total: revenue = 0, subtotal = 0 } = sums[0] || {};
+  const commission = vendorCommissionAmount(subtotal, commissionPct);
   return {
     totalUsers,
     activeVendors,
-    totalBookings: bookings.length,
+    totalBookings,
+    totalRequests,
     totalBuses: buses,
     revenueDisplay: formatInr(revenue),
     commissionDisplay: formatInr(commission),
@@ -53,26 +90,17 @@ export const listBookings = async (query = {}) => {
   const settings = await Setting.findOne().sort({ createdAt: -1 }).lean();
   const commissionPct = settings?.vendorCommissionPercentage ?? 10;
   const filter = {};
-  if (query.status) filter.rawStatus = query.status;
-  if (query.paymentStatus === 'unpaid') filter.amountPaid = { $lte: 0 };
+  if (PAYMENT_FILTER[query.paymentStatus]) Object.assign(filter, PAYMENT_FILTER[query.paymentStatus]);
   if (query.vendorId) filter.vendorId = query.vendorId;
   if (query.customerId) filter.customerId = query.customerId;
   if (query.companyId) filter.companyId = query.companyId;
-  if (query.from || query.to) {
-    filter.createdAt = {};
-    if (query.from) filter.createdAt.$gte = new Date(query.from);
-    if (query.to) filter.createdAt.$lte = new Date(query.to);
-  }
-  if (query.q) {
-    const q = String(query.q).trim();
-    filter.$or = [
-      { searchText: new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i') },
-      ...(q.match(/^[a-f0-9]{24}$/i) ? [{ _id: q }] : []),
-    ];
-  }
-  const page = Math.max(1, Number(query.page || 1));
-  const limit = Math.min(100, Math.max(1, Number(query.limit || 50)));
-  const skip = (page - 1) * limit;
+  if (query.from || query.to) filter.createdAt = dayRange(query.from, query.to);
+  if (String(query.q || '').trim()) filter.$or = await bookingSearch(query.q);
+  // Counted before the status filter, so every status tab keeps its own number.
+  const byStatus = await Booking.aggregate([{ $match: Booking.find(filter).cast(Booking) }, { $group: { _id: '$rawStatus', n: { $sum: 1 } } }]);
+  const counts = Object.fromEntries(byStatus.map((r) => [r._id, r.n]));
+  if (query.status) filter.rawStatus = query.status;
+  const { page, limit, skip } = parsePagination(query, { defaultLimit: 25 });
   const [rows, total] = await Promise.all([
     Booking.find(filter)
       .sort({ createdAt: -1 })
@@ -85,7 +113,7 @@ export const listBookings = async (query = {}) => {
       .lean(),
     Booking.countDocuments(filter),
   ]);
-  let mapped = rows.map((b) => {
+  const mapped = rows.map((b) => {
     const lead = b.leadId || {};
     const vendor = b.vendorId || {};
     const customer = b.customerId;
@@ -106,6 +134,11 @@ export const listBookings = async (query = {}) => {
       subtotal: formatInr(b.subtotal),
       gstAmount: formatInr(b.gstAmount),
       totalWithGst: formatInr(b.totalWithGst),
+      paid: formatInr(b.amountPaid),
+      due: formatInr(Math.max(0, Number(b.totalWithGst || 0) - Number(b.amountPaid || 0))),
+      journeyDate: lead.journeyDate || '',
+      journeyTime: lead.journeyTime || '',
+      passengers: lead.passengers || null,
       paymentType: b.paymentType,
       paymentStatus: payStatus,
       status: b.rawStatus,
@@ -115,9 +148,7 @@ export const listBookings = async (query = {}) => {
       vendorPayout: formatInr(b.payoutAmount || vendorNetAfterCommission(b.subtotal, commissionPct)),
     };
   });
-  if (query.paymentStatus === 'paid') mapped = mapped.filter((b) => b.paymentStatus === 'Paid in full');
-  if (query.paymentStatus === 'partial') mapped = mapped.filter((b) => b.paymentStatus === 'Partial');
-  return { total, page, limit, bookings: mapped };
+  return { total, page, limit, counts, pagination: pageInfo({ total, page, limit }), bookings: mapped };
 };
 
 export const getBookingDetail = async (id) => {
@@ -303,11 +334,22 @@ export const payoutOverride = async (id, body) => {
   return { ok: true };
 };
 
-export const listVendors = async () => {
-  const vendors = await Vendor.find().sort({ createdAt: -1 }).populate('userId', 'name email phone').lean();
+export const listVendors = async (query = {}) => {
+  const filter = query.status ? { status: query.status } : {};
+  if (String(query.q || '').trim()) {
+    const rx = searchFor(query.q);
+    const owners = await User.distinct('_id', { role: 'vendor', $or: ['name', 'email', 'phone'].map((k) => ({ [k]: rx })) });
+    filter.$or = [...['companyName', 'ownerName', 'city', 'state', 'phone', 'email'].map((k) => ({ [k]: rx })), { userId: { $in: owners } }];
+  }
+  const { page, limit, skip } = optionalPage(query);
+  const [vendors, total] = await Promise.all([
+    Vendor.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).populate('userId', 'name email phone').lean(),
+    Vendor.countDocuments(filter),
+  ]);
   const busCounts = await Bus.aggregate([{ $group: { _id: '$vendorId', n: { $sum: 1 }, pending: { $sum: { $cond: [{ $eq: ['$approvalStatus', 'pending'] }, 1, 0] } } } }]);
   const busMap = Object.fromEntries(busCounts.map((b) => [String(b._id), b]));
   return {
+    pagination: pageInfo({ total, page, limit }),
     vendors: vendors.map((v) => {
       const bc = busMap[String(v._id)] || { n: 0, pending: 0 };
       const statusLabel =
@@ -360,10 +402,26 @@ export const getVendorDetail = async (id) => {
   return Portal.adminGetVendorDetail(id);
 };
 
-export const listUsers = async () => {
-  const users = await User.find({ role: 'customer' }).select('-passwordHash').sort({ createdAt: -1 }).lean();
-  const bookings = await Booking.find().lean();
+export const listUsers = async (query = {}) => {
+  const filter = { role: 'customer' };
+  if (query.status === 'blocked') filter.blocked = true;
+  if (query.status === 'active') filter.blocked = { $ne: true };
+  if (String(query.q || '').trim()) {
+    const rx = searchFor(query.q);
+    filter.$or = ['name', 'email', 'phone'].map((k) => ({ [k]: rx }));
+  }
+  const { page, limit, skip } = optionalPage(query);
+  const [users, total] = await Promise.all([
+    User.find(filter).select('-passwordHash').sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+    User.countDocuments(filter),
+  ]);
+  const owned = await Booking.aggregate([
+    { $match: { customerId: { $in: users.map((u) => u._id) } } },
+    { $group: { _id: '$customerId', n: { $sum: 1 }, spent: { $sum: '$amountPaid' } } },
+  ]);
+  const byUser = new Map(owned.map((r) => [String(r._id), r]));
   return {
+    pagination: pageInfo({ total, page, limit }),
     users: users.map((u) => ({
       id: String(u._id),
       name: u.name,
@@ -372,7 +430,8 @@ export const listUsers = async () => {
       blocked: !!u.blocked,
       joined: u.createdAt ? new Date(u.createdAt).toLocaleDateString('en-IN') : '—',
       status: u.blocked ? 'Blocked' : 'Active',
-      bookings: bookings.filter((b) => String(b.customerId) === String(u._id)).length,
+      bookings: byUser.get(String(u._id))?.n || 0,
+      paid: formatInr(byUser.get(String(u._id))?.spent || 0),
     })),
   };
 };
@@ -392,20 +451,37 @@ const payoutStatusDisplay = (s) => {
   return m[s] || s;
 };
 
-export const listPayments = async () => {
-  const bookings = await Booking.find().sort({ createdAt: -1 }).populate('vendorId', 'companyName').lean();
+export const listPayments = async (query = {}) => {
+  const filter = {};
+  if (String(query.q || '').trim()) filter.$or = await bookingSearch(query.q);
+  const byStatus = await Booking.aggregate([{ $match: Booking.find(filter).cast(Booking) }, { $group: { _id: '$payoutStatus', n: { $sum: 1 } } }]);
+  const counts = { total: 0 };
+  for (const r of byStatus) {
+    counts[r._id] = r.n;
+    counts.total += r.n;
+  }
+  if (query.status) filter.payoutStatus = query.status === 'pending' ? { $in: ['pending', 'ready'] } : query.status;
+  const { page, limit, skip } = optionalPage(query);
+  const [bookings, total] = await Promise.all([
+    Booking.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit)
+      .populate('vendorId', 'companyName').populate('customerId', 'name').populate('leadId', 'guestName').lean(),
+    Booking.countDocuments(filter),
+  ]);
   const onlinePaid = await Payment.aggregate([
-    { $match: { status: 'paid', razorpayPaymentId: { $ne: '' } } },
+    { $match: { status: 'paid', razorpayPaymentId: { $ne: '' }, bookingId: { $in: bookings.map((b) => b._id) } } },
     { $group: { _id: '$bookingId', paise: { $sum: { $subtract: ['$amountPaise', { $ifNull: ['$refundedPaise', 0] }] } } } },
   ]);
   const refundableByBooking = new Map(onlinePaid.map((r) => [String(r._id), r.paise / 100]));
   const settings = await Setting.findOne().sort({ createdAt: -1 }).lean();
   const commissionPct = settings?.vendorCommissionPercentage ?? 10;
   return {
+    counts,
+    pagination: pageInfo({ total, page, limit }),
     payments: bookings.map((b) => ({
       id: payRowId(b._id),
+      customer: b.customerId?.name || b.leadId?.guestName || 'Guest',
       booking: String(b._id).slice(-8),
-      vendor: b.vendorId?.companyName || 'Vendor',
+      vendor: b.vendorId?.companyName || 'Not assigned',
       amount: formatInr(b.totalWithGst),
       commission: formatInr(vendorCommissionAmount(b.subtotal, commissionPct)),
       payout: formatInr(vendorNetAfterCommission(b.subtotal, commissionPct)),
@@ -519,9 +595,14 @@ export const updateSettings = async (payload) => {
   return mapSettingToDto(settings);
 };
 
-export const listNotificationLogs = async () => {
-  const logs = await NotificationLog.find().sort({ createdAt: -1 }).lean();
+export const listNotificationLogs = async (query = {}) => {
+  const { page, limit, skip } = optionalPage(query);
+  const [logs, total] = await Promise.all([
+    NotificationLog.find().sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+    NotificationLog.countDocuments(),
+  ]);
   return {
+    pagination: pageInfo({ total, page, limit }),
     logs: logs.map((l) => ({
       id: String(l._id),
       channel: l.channel || '',
@@ -592,15 +673,36 @@ export const sendNotification = async (payload) => {
   return { ok: true, id: String(log._id), sent };
 };
 
-export const listQuotes = async () => {
-  const quotes = await Quote.find().sort({ createdAt: -1 }).populate('leadId', 'pickup drop').populate('vendorId', 'companyName').lean();
+export const listQuotes = async (query = {}) => {
+  const filter = query.status ? { status: query.status } : {};
+  if (String(query.q || '').trim()) {
+    const rx = searchFor(query.q);
+    const [leads, vendors] = await Promise.all([
+      Lead.distinct('_id', { $or: ['guestName', 'guestPhone', 'pickup', 'drop'].map((k) => ({ [k]: rx })) }),
+      Vendor.distinct('_id', { companyName: rx }),
+    ]);
+    filter.$or = [{ leadId: { $in: leads } }, { vendorId: { $in: vendors } }];
+  }
+  const { page, limit, skip } = optionalPage(query);
+  const [quotes, total] = await Promise.all([
+    Quote.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit)
+      .populate('leadId', 'pickup drop guestName guestPhone journeyDate').populate('vendorId', 'companyName').lean(),
+    Quote.countDocuments(filter),
+  ]);
   return {
+    pagination: pageInfo({ total, page, limit }),
     quotes: quotes.map((q) => ({
       id: String(q._id),
       vendor: q.vendorId?.companyName || 'Vendor',
       route: q.leadId ? `${q.leadId.pickup} → ${q.leadId.drop}` : '—',
       amount: formatInr(q.amount),
       status: q.status,
+      customer: q.leadId?.guestName || 'Guest',
+      phone: q.leadId?.guestPhone || '',
+      journeyDate: q.leadId?.journeyDate || '',
+      inclusions: q.inclusions || '',
+      terms: q.terms || '',
+      sentAt: q.createdAt,
     })),
   };
 };
@@ -635,6 +737,7 @@ export const listLeads = async ({ q = '', status = '', page = 1, limit = 25 } = 
     total,
     page: current,
     pages: Math.max(1, Math.ceil(total / size)),
+    pagination: pageInfo({ total, page: current, limit: size }),
     leads: rows.map((l) => {
       const own = quotes.filter((x) => String(x.leadId) === String(l._id));
       const booking = bookings.find((b) => String(b.leadId) === String(l._id));

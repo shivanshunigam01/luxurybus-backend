@@ -4,6 +4,7 @@ import { Vendor } from '../models/Vendor.js';
 import { VendorWalletTransaction } from '../models/VendorWalletTransaction.js';
 import { NotificationLog } from '../models/NotificationLog.js';
 import { ApiError } from '../utils/ApiError.js';
+import { optionalPage, pageInfo } from '../utils/pagination.js';
 import { formatInr } from '../utils/formatters.js';
 import { appendBookingEvent } from './bookingLifecycle.service.js';
 
@@ -90,11 +91,18 @@ export const adminListPayouts = async (query = {}) => {
   const filter = {};
   if (query.status) filter.status = query.status;
   if (query.vendorId) filter.vendorId = query.vendorId;
-  const rows = await VendorPayout.find(filter)
-    .sort({ createdAt: -1 })
-    .populate('vendorId', 'companyName email bankHolder bankAccount bankIfsc bankName')
-    .lean();
+  const { page, limit, skip } = optionalPage(query);
+  const [rows, total] = await Promise.all([
+    VendorPayout.find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .populate('vendorId', 'companyName email bankHolder bankAccount bankIfsc bankName')
+      .lean(),
+    VendorPayout.countDocuments(filter),
+  ]);
   return {
+    pagination: pageInfo({ total, page, limit }),
     payouts: rows.map((p) => ({
       id: String(p._id),
       vendorId: p.vendorId?._id ? String(p.vendorId._id) : String(p.vendorId),

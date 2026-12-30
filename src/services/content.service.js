@@ -1,3 +1,4 @@
+import { optionalPage, pageInfo } from '../utils/pagination.js';
 import { escapeRegex } from '../utils/escapeRegex.js';
 import { VehicleType } from '../models/VehicleType.js';
 import { ServicePage } from '../models/ServicePage.js';
@@ -352,12 +353,25 @@ const publishScheduled = async () => {
   );
 };
 
-export const listBlogPostsAdmin = async () => {
+export const listBlogPostsAdmin = async (query = {}) => {
   await publishScheduled();
-  return BlogPost.find()
-    .populate('categoryIds', 'name slug')
-    .populate('tagIds', 'name slug')
-    .sort({ updatedAt: -1 });
+  const filter = query.status ? { status: query.status } : {};
+  if (query.image === 'missing') filter['featuredImage.url'] = { $in: ['', null] };
+  if (String(query.q || '').trim()) {
+    const rx = new RegExp(escapeRegex(String(query.q).trim()), 'i');
+    filter.$or = [{ title: rx }, { slug: rx }];
+  }
+  const { page, limit, skip } = optionalPage(query);
+  const [items, total] = await Promise.all([
+    BlogPost.find(filter)
+      .populate('categoryIds', 'name slug')
+      .populate('tagIds', 'name slug')
+      .sort({ updatedAt: -1 })
+      .skip(skip)
+      .limit(limit),
+    BlogPost.countDocuments(filter),
+  ]);
+  return { items, pagination: pageInfo({ total, page, limit }) };
 };
 
 export const listBlogPostsPublic = async (query = {}) => {

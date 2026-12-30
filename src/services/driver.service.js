@@ -17,13 +17,14 @@ export const listDrivers = async (vendorId, query = {}) => {
   }
   const { page, limit, skip } = parsePagination(query);
   const [rows, total] = await Promise.all([
-    Driver.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).populate('assignedBusId', 'name registrationNumber').lean(),
+    Driver.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).populate('assignedBusId', 'name registrationNumber').populate('vendorId', 'companyName').lean(),
     Driver.countDocuments(filter),
   ]);
   return paginatedResult({
     items: rows.map((d) => ({
       id: String(d._id),
-      vendorId: String(d.vendorId),
+      vendorId: String(d.vendorId?._id || d.vendorId),
+      vendor: d.vendorId?.companyName || '',
       name: d.name,
       phone: d.phone,
       email: d.email,

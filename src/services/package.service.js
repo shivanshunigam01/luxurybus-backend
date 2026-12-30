@@ -54,7 +54,7 @@ const store = async (file) => {
   return { url: up.secure_url, publicId: up.public_id };
 };
 
-const dropPhotos = (photos) => Promise.all(photos.filter((p) => p?.publicId).map((p) => destroyFromCloudinary(p.publicId).catch(() => null)));
+const dropPhotos = (photos) => Promise.all(photos.filter((p) => p?.publicId && !p.publicId.startsWith('site/')).map((p) => destroyFromCloudinary(p.publicId).catch(() => null)));
 
 export const save = async (id, { keepGallery, ...data }, files = {}) => {
   const row = id ? await ItineraryPackage.findById(id) : new ItineraryPackage();

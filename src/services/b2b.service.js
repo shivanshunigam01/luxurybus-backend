@@ -1,4 +1,5 @@
 import { randomBytes } from 'crypto';
+import { optionalPage, pageInfo } from '../utils/pagination.js';
 import { escapeRegex } from '../utils/escapeRegex.js';
 import { B2BCompany } from '../models/B2BCompany.js';
 import { B2BContract } from '../models/B2BContract.js';
@@ -489,8 +490,13 @@ export const adminListCompanies = async (query = {}) => {
       { phone: new RegExp(escapeRegex(q), 'i') },
     ];
   }
-  const rows = await B2BCompany.find(filter).sort({ createdAt: -1 }).lean();
+  const { page, limit, skip } = optionalPage(query);
+  const [rows, total] = await Promise.all([
+    B2BCompany.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+    B2BCompany.countDocuments(filter),
+  ]);
   return {
+    pagination: pageInfo({ total, page, limit }),
     companies: rows.map((c) => ({
       id: String(c._id),
       companyName: c.companyName,

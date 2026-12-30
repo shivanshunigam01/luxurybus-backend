@@ -95,8 +95,8 @@ export const adminDeleteBlogTag = asyncHandler(async (req, res) =>
   res.json(await ContentService.deleteBlogTag(req.params.id)),
 );
 
-export const adminListBlogPosts = asyncHandler(async (_req, res) =>
-  res.json({ items: await ContentService.listBlogPostsAdmin() }),
+export const adminListBlogPosts = asyncHandler(async (req, res) =>
+  res.json(await ContentService.listBlogPostsAdmin(req.query)),
 );
 export const adminCreateBlogPost = asyncHandler(async (req, res) =>
   res.status(201).json(await ContentService.createBlogPost(req.validated?.body || req.body, req.file)),
